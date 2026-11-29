@@ -73,6 +73,12 @@ Full guide (client setup, reading, writing, troubleshooting): **[docs/mcp.md](ht
 
 ## Changelog
 
+### v2.6.0
+- **Fix** — Images and videos uploaded on Android showed no thumbnail: videos were a black block and images were blank, both in the attachment bar and in note cards.
+- **Fix** — When a file can't be rendered (HEIC photos, some video codecs), the thumbnail now shows its file type instead of an empty box.
+- **Fix** — On older Android WebViews, image and video grids collapsed to zero height and were invisible.
+- **Improved** — The video viewer now plays from a clean URL instead of starting at 0.1s.
+
 ### v2.5.9
 - **Fix** — In the browser version, Enter in the Breeze sidebar posted a note by accident. It now inserts a newline unless "Enter to submit" is on, and list continuation no longer submits.
 - **Fix** — Long non-Chinese text in Moments (e.g. Vietnamese) could overflow the card sideways; it now breaks by character.

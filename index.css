@@ -9762,6 +9762,37 @@
     background: #000;
 }
 
+/* 老安卓 WebView（Chrome < 88）不认识 aspect-ratio，网格项会塌成 0 高 ——
+   图片和视频都「看不见」，和「没有预览图」的反馈完全一致。这里用 padding-top 撑高，
+   子元素绝对定位填满，纯 CSS 兜底；现代内核走 @supports 判定，规则完全不生效。 */
+@supports not (aspect-ratio: 1 / 1) {
+    /* 多图/视频网格：撑成正方形 */
+    .north-breeze-image-grid:not(.single) .north-breeze-image-item {
+        height: 0;
+        padding-top: 100%;
+    }
+    .north-breeze-image-grid:not(.single) .north-breeze-image-item > * {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+    }
+    /* 单张：不撑高，让图片/视频用自身比例自然撑开（与 .single 的原有设计一致） */
+    .north-breeze-image-grid.single .north-breeze-image-item,
+    .north-breeze-image-grid.single .north-breeze-video-wrapper {
+        position: static;
+        width: auto;
+        height: auto;
+        max-width: var(--breeze-single-w, 300px);
+    }
+    .north-breeze-image-grid.single .north-breeze-video-wrapper video {
+        width: 100%;
+        height: auto;
+        max-height: var(--breeze-single-h, 280px);
+    }
+}
+
 /* 文件 chip 列表：对齐轻语 .north-shuoshuo-file-list（flex 换行 + gap 控制多文件间距）
    margin-top 对齐轻语 flomo 变体：文字在上、资源在下时与上方文字留出间距 */
 .north-breeze-file-list {
@@ -9900,6 +9931,32 @@
     border-left: 7px solid #fff;
     border-top: 4px solid transparent;
     border-bottom: 4px solid transparent;
+}
+/* ===== 缩略图解码失败兜底（安卓端「没有预览图」的第二种成因） =====
+   HEIC、HEVC、CMYK JPEG、路径已失效……这些资源 <img>/<video> 拿不到可用帧，
+   浏览器只会给一块空白，用户看到的就是「图没了」。这里改成：
+   隐藏失效媒体 + 用 data-media-error 显示类型占位，至少让用户知道「挂了的是这张、它是什么格式」。 */
+.north-breeze-preview-item.breeze-media-error {
+    background: var(--b3-theme-surface);
+    outline: 1px dashed var(--b3-border-color);
+    outline-offset: -2px;
+}
+.north-breeze-preview-item.breeze-media-error > img,
+.north-breeze-preview-item.breeze-media-error > video {
+    opacity: 0;
+}
+.north-breeze-preview-item.breeze-media-error::after {
+    content: attr(data-media-error);
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--b3-theme-on-surface-light);
+    pointer-events: none;
 }
 .breeze-preview-delete-btn {
     position: absolute;

@@ -245,6 +245,23 @@ function breezeFileExtColor(ext) {
     return colors[ext] || '#1abc9c';
 }
 
+/* 给视频 URL 追加 #t=0.1 媒体片段。
+   安卓 WebView / 桌面 Chromium 在 preload="metadata" 下往往只解析元数据、不解码首帧，
+   缩略图因此是一块纯黑 —— 带 #t=0.1 时内核会主动 seek 到 0.1s 并绘制该帧，缩略图就有了。
+   只处理普通 URL：data:/blob: 带 fragment 有被当成非法 URL 的风险，原样返回。 */
+function breezeVideoThumbSrc(url) {
+    const s = String(url || '');
+    if (!s) return s;
+    if (/^(data:|blob:)/i.test(s)) return s;
+    if (/#t=/.test(s)) return s;
+    return s + (s.indexOf('#') >= 0 ? '' : '#t=0.1');
+}
+
+/* 去掉 #t=0.1 之类的时间片段：全屏播放器 / 下载链接要用干净的 URL */
+function breezeStripTimeFragment(url) {
+    return String(url || '').replace(/#t=[\d.]+$/, '');
+}
+
 /* 预览栏单项 HTML（PC 主视图 / PC Dock / 移动端弹层共用同一套结构）
    历史问题：移动端用的是 <div class="north-breeze-preview-remove">×</div>，
    而这个类在 index.css 里**没有任何样式**，它是普通 div，被塞在 56×56 且
@@ -264,10 +281,71 @@ function breezePreviewItemInnerHTML(img, esc, resolveSrc) {
             '<span class="breeze-file-name">' + e(img.name || '未知') + '</span>' + del;
     }
     if (isVideo) {
-        return '<video src="' + e(r(src)) + '" preload="metadata" muted playsinline></video>' +
+        /* playsinline / webkit-playsinline / x5-playsinline：安卓与各家 WebView 内联播放必备，
+           缺了会被顶到系统播放器里，连首帧都留不下 */
+        return '<video src="' + e(breezeVideoThumbSrc(r(src))) + '" preload="metadata" muted playsinline webkit-playsinline x5-playsinline disablepictureinpicture></video>' +
             '<span class="breeze-preview-video-icon"></span>' + del;
     }
-    return '<img src="' + e(r(src)) + '" alt="预览" loading="lazy" decoding="async">' + del;
+    /* 缩略图不用 loading="lazy"：移动端弹层是 transform 动画出来的，
+       容器入场期间 IntersectionObserver 判定为不可见，图片就一直不加载 ——
+       56×56 的小图本来也没有懒加载的必要，直接 eager。 */
+    return '<img src="' + e(r(src)) + '" alt="预览" loading="eager" decoding="async" fetchpriority="high">' + del;
+}
+
+/* 预览栏媒体兜底（主要给安卓）：
+   1) video 在部分内核里拿了 metadata 也不画首帧 → 主动 seek 到 0.1s，逼它解码一帧；
+   2) 资源本身解不开（iPhone 的 HEIC、HEVC 视频、路径 404）时给缩略图打上 breeze-media-error，
+      CSS 用 data-media-error 显示类型占位，避免用户只看到一块空白（正是「没有预览图」的观感）。
+   root：刚插入 DOM 的预览栏容器。 */
+function breezePrimePreviewMedia(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('.north-breeze-preview-item video').forEach((v) => {
+        if (v.dataset.breezePrimed === '1') return;
+        v.dataset.breezePrimed = '1';
+        const seek = () => {
+            try {
+                if (!v.paused) return;
+                const d = v.duration;
+                const t = (isFinite(d) && d > 0.4) ? 0.1 : 0;
+                if (Math.abs(v.currentTime - t) > 0.02) v.currentTime = t;
+            } catch (e) { /* 某些内核 seek 前会抛 InvalidStateError，忽略 */ }
+        };
+        if (v.readyState >= 1) seek();
+        else v.addEventListener('loadedmetadata', seek, { once: true });
+        const markVideoFail = () => {
+            const item = v.closest('.north-breeze-preview-item');
+            if (!item) return;
+            item.classList.add('breeze-media-error');
+            item.dataset.mediaError = '视频';
+        };
+        /* 拿到可绘制的帧就撤销占位（慢速/大文件下这条会晚到，不能一挂到底） */
+        let timer = null;
+        const clearFail = () => {
+            const item = v.closest('.north-breeze-preview-item');
+            if (item) item.classList.remove('breeze-media-error');
+            if (timer) clearTimeout(timer);
+        };
+        v.addEventListener('loadeddata', clearFail, { once: true });
+        v.addEventListener('canplay', clearFail, { once: true });
+        v.addEventListener('error', markVideoFail, { once: true });
+        /* 元数据迟迟不来（编码不支持 / 路径失效）：6s 后仍没有可画的数据才标记失败 */
+        timer = setTimeout(() => {
+            if (v.readyState < 2) markVideoFail();
+        }, 6000);
+    });
+    root.querySelectorAll('.north-breeze-preview-item img').forEach((img) => {
+        if (img.dataset.breezeBound === '1') return;
+        img.dataset.breezeBound = '1';
+        const markFail = () => {
+            const item = img.closest('.north-breeze-preview-item');
+            if (!item) return;
+            item.classList.add('breeze-media-error');
+            item.dataset.mediaError = (img.src.split('.').pop() || 'X').split(/[?#]/)[0].toUpperCase().slice(0, 4) || 'IMG';
+        };
+        img.addEventListener('error', markFail, { once: true });
+        /* 监听是后挂的：绑定前就已经失败的（缓存命中 404）在这里补一次判断 */
+        if (img.complete && img.naturalWidth === 0) markFail();
+    });
 }
 
 /* 统一绑定预览栏删除按钮：回调拿到被点击项在预览栏中的序号 idx。
@@ -4174,17 +4252,20 @@ function breezeRenderImageGrid(paths) {
     let html = '<div class="north-breeze-image-grid ' + gridClass + '">';
     paths.forEach((p) => {
         const name = String(p).split('/').pop();
-        /* 视频：用 video 标签 + 播放图标覆盖层（复刻轻语 renderImageGrid） */
+        /* 视频：用 video 标签 + 播放图标覆盖层（复刻轻语 renderImageGrid）
+           src 统一加 #t=0.1：让内核 seek 到 0.1s 画出一帧首帧当封面 ——
+           安卓 WebView 在 preload="metadata" 下只解析元数据不画帧，卡片上就是一块纯黑，
+           这就是用户反馈的「视频没有预览图」。data-src 保留干净路径，给播放器用。 */
         if (breezeIsVideoUrl(p)) {
             if (n === 1) {
                 html += '<div class="north-breeze-video-wrapper">' +
-                    '<video class="north-breeze-grid-video" src="' + breezeEsc(_resolveMediaUrl(p)) + '" data-kind="video" preload="metadata" playsinline></video>' +
+                    '<video class="north-breeze-grid-video" src="' + breezeEsc(breezeVideoThumbSrc(_resolveMediaUrl(p))) + '" data-src="' + breezeEsc(_resolveMediaUrl(p)) + '" data-kind="video" preload="metadata" muted playsinline webkit-playsinline x5-playsinline></video>' +
                     '<div class="north-breeze-video-play-icon"></div>' +
                     '</div>';
             } else {
                 html += '<div class="north-breeze-image-item north-breeze-image-item-video">' +
                     '<div class="north-breeze-video-wrapper">' +
-                    '<video class="north-breeze-grid-video" src="' + breezeEsc(_resolveMediaUrl(p)) + '" data-kind="video" preload="metadata" playsinline></video>' +
+                    '<video class="north-breeze-grid-video" src="' + breezeEsc(breezeVideoThumbSrc(_resolveMediaUrl(p))) + '" data-src="' + breezeEsc(_resolveMediaUrl(p)) + '" data-kind="video" preload="metadata" muted playsinline webkit-playsinline x5-playsinline></video>' +
                     '<div class="north-breeze-video-play-icon"></div>' +
                     '</div>' +
                     '</div>';
@@ -7098,12 +7179,12 @@ module.exports = class NorthLunaPlugin extends Plugin {
                                     '<button class="breeze-preview-delete-btn" title="删除">&times;</button>';
                             } else if (isVideo) {
                                 item.innerHTML =
-                                    '<video src="' + breezeEsc(img.raw) + '" preload="metadata" muted></video>' +
+                                    '<video src="' + breezeEsc(breezeVideoThumbSrc(_resolveMediaUrl(img.raw))) + '" preload="metadata" muted playsinline webkit-playsinline x5-playsinline></video>' +
                                     '<span class="breeze-preview-video-icon"></span>' +
                                     '<button class="breeze-preview-delete-btn" title="删除">&times;</button>';
                             } else {
                                 item.innerHTML =
-                                    '<img src="' + breezeEsc(img.raw) + '" alt="预览" loading="lazy" decoding="async" fetchpriority="low">' +
+                                    '<img src="' + breezeEsc(_resolveMediaUrl(img.raw)) + '" alt="预览" loading="eager" decoding="async" fetchpriority="high">' +
                                     '<button class="breeze-preview-delete-btn" title="删除">&times;</button>';
                                 
                             }
@@ -7153,6 +7234,8 @@ module.exports = class NorthLunaPlugin extends Plugin {
 
                         previewBar.innerHTML = '';
                         previewBar.appendChild(frag);
+                        /* 视频首帧 + 图片解码失败兜底（安卓端预览图缺失的主要修复点） */
+                        breezePrimePreviewMedia(previewBar);
                     };
 
                     /* 文件选择 & 上传 */
@@ -17911,6 +17994,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                     previewBar.classList.add('has-images');
                     /* 强制 inline display：覆盖任何可能的 CSS 干扰 */
                     previewBar.style.display = 'flex';
+                    breezePrimePreviewMedia(previewBar);
                     breezeBindPreviewRemove(previewBar, (idx) => {
                         if (idx < 0 || idx >= imgData.length) return;
                         imgData.splice(idx, 1);
@@ -18128,6 +18212,8 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             });
             previewBar.innerHTML = '';
             previewBar.appendChild(frag);
+            /* 视频首帧 + 图片解码失败兜底（安卓端预览图缺失的主要修复点） */
+            breezePrimePreviewMedia(previewBar);
             /* 删除按钮 */
             breezeBindPreviewRemove(previewBar, (idx) => {
                 if (idx < 0 || idx >= pendingImages.length) return;
@@ -22262,17 +22348,18 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 }
                 if (isVideo) {
                     return `<div class="north-breeze-preview-item north-breeze-video-preview-item" data-index="${idx}">
-                        <video src="${breezeEsc(img.raw)}" preload="metadata" muted></video>
+                        <video src="${breezeEsc(breezeVideoThumbSrc(_resolveMediaUrl(img.raw)))}" preload="metadata" muted playsinline webkit-playsinline x5-playsinline></video>
                         <span class="breeze-preview-video-icon"></span>
                         <button class="breeze-preview-delete-btn" title="删除" data-del="${idx}">&times;</button>
                     </div>`;
                 }
                 return `<div class="north-breeze-preview-item" data-index="${idx}">
-                    <img src="${breezeEsc(img.raw)}" alt="预览" loading="lazy">
+                    <img src="${breezeEsc(_resolveMediaUrl(img.raw))}" alt="预览" loading="eager" decoding="async">
                     <button class="breeze-preview-delete-btn" title="删除" data-del="${idx}">&times;</button>
                 </div>`;
             }).join('') + `<button class="north-breeze-preview-add" title="${lunaT('添加资源')}">+</button>`;
             previewBar.innerHTML = html;
+            breezePrimePreviewMedia(previewBar);
             previewBar.querySelectorAll('.breeze-preview-delete-btn').forEach(btn => {
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -27142,8 +27229,10 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             return `<img class="north-luna-moments-grid-img" src="${resolvedEsc}" data-src-original="${this._esc(src)}" data-kind="image" alt="media" loading="lazy" decoding="async">`;
         }
         if (kind === 'video') {
+            /* src 带 #t=0.1 让内核 seek 出一帧当封面（安卓 WebView 否则是一块纯黑）；
+               data-src 留干净路径给播放器/查看器 */
             return `<div class="north-luna-moments-video-wrapper">
-                <video class="north-luna-moments-grid-video" src="${resolvedEsc}" data-kind="video" preload="metadata" playsinline></video>
+                <video class="north-luna-moments-grid-video" src="${this._esc(breezeVideoThumbSrc(resolved))}" data-src="${resolvedEsc}" data-kind="video" preload="metadata" muted playsinline webkit-playsinline x5-playsinline></video>
                 <div class="north-luna-moments-video-play-icon"></div>
             </div>`;
         }
@@ -28610,9 +28699,11 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
         }
         if (kind !== 'image' && kind !== 'video') return;
         e.stopPropagation();
-        const src = mediaEl.src || mediaEl.getAttribute('data-src');
+        /* 优先用 data-src：卡片上的 video 为了出首帧在 src 里带了 #t=0.1，
+           播放器要的是不带时间片段的干净路径（data-src 就是它）。 */
+        const src = mediaEl.getAttribute('data-src') || mediaEl.src;
         if (!src) return;
-        const raw = src.replace(/^\//, '');
+        const raw = breezeStripTimeFragment(src).replace(/^\//, '');
         const cardEl = mediaEl.closest(cardSelector);
         const isVideo = kind === 'video';
         let mediaList = [{ src: raw, isVideo }];
@@ -28622,7 +28713,10 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 return k === 'image' || k === 'video';
             });
             if (all.length > 1) {
-                mediaList = all.map(el => ({ src: (el.src || el.getAttribute('data-src') || '').replace(/^\//, ''), isVideo: el.getAttribute('data-kind') === 'video' }));
+                mediaList = all.map(el => ({
+                    src: breezeStripTimeFragment(el.getAttribute('data-src') || el.src || '').replace(/^\//, ''),
+                    isVideo: el.getAttribute('data-kind') === 'video'
+                }));
             }
         }
         const startIdx = Math.max(0, mediaList.findIndex(x => x.src === raw));
@@ -28757,7 +28851,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 container.className = 'north-luna-moments-image-preview-container north-luna-moments-video-preview-container';
                 const video = document.createElement('video');
                 video.className = 'north-luna-moments-video-preview-video';
-                video.src = this._resolveImageUrl(media.src);
+                video.src = this._resolveImageUrl(breezeStripTimeFragment(media.src));
                 video.controls = true;
                 video.autoplay = true;
                 video.playsInline = true;
@@ -28767,7 +28861,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 container.className = 'north-luna-moments-image-preview-container';
                 const img = document.createElement('img');
                 img.className = 'north-luna-moments-image-preview-img';
-                img.src = this._resolveImageUrl(media.src);
+                img.src = this._resolveImageUrl(breezeStripTimeFragment(media.src));
                 img.alt = '图片预览';
                 img.draggable = false;
                 container.appendChild(img);
