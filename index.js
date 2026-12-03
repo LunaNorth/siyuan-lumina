@@ -4840,6 +4840,370 @@ function buildBreezeNotes(notes, q, dateBottomEnabled, viewStyle, footerLabel, f
     return sections.join('');
 }
 
+/* ============================================================
+ * 书册：把清风笔记自动装订成一本可以翻的书
+ * ------------------------------------------------------------
+ * 不新增任何笔记数据，全部由 breezeNotes 实时聚合：
+ *   - 时光册：按年份自动归档，永远与清风数据保持一致；
+ *   - 主题册：用户自建，用标签 / 关键词圈定一组笔记；
+ *   - 封面、字号等装帧信息单独存在 lumina-books，
+ *     不污染清风笔记本身，删掉书册也不会动到任何一条记录。
+ * ============================================================ */
+const BOOK_STORAGE = "lumina-books";
+
+const BOOK_COVER_PRESETS = [
+    { id: 'sunrise', name: '晨光' },
+    { id: 'meadow', name: '原野' },
+    { id: 'ocean', name: '海风' },
+    { id: 'dusk', name: '暮色' },
+    { id: 'lilac', name: '紫雾' },
+    { id: 'peach', name: '桃气' },
+    { id: 'mint', name: '薄荷' },
+    { id: 'sand', name: '沙丘' }
+];
+
+/* 页脚手绘小插画：纯内联 SVG，不依赖任何外部资源 */
+const BOOK_FOOTER_ARTS = [
+    '<svg viewBox="0 0 120 44" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M4 34c14-8 26-8 40 0s26 8 40 0 22-8 32 0"/><circle cx="92" cy="13" r="6"/><path d="M22 28c2-9 8-13 12-13s10 4 12 13"/><path d="M78 27c4-6 9-8 13-6"/></svg>',
+    '<svg viewBox="0 0 120 44" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M8 36h104"/><path d="M20 36V22l10-7 10 7v14"/><path d="M46 36V26l8-6 8 6v10"/><path d="M78 36c0-8 5-14 12-14s12 6 12 14"/><path d="M96 12c3 0 5 2 5 5"/></svg>',
+    '<svg viewBox="0 0 120 44" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M6 37c18-14 30-14 44-2s26 12 42 0 16-10 22-6"/><path d="M40 20c3-8 8-12 12-12s9 4 12 12"/><path d="M56 8v-4"/><circle cx="86" cy="16" r="4"/></svg>',
+    '<svg viewBox="0 0 120 44" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M10 34c12 0 18-10 30-10s18 10 30 10 18-10 30-10 10 4 14 4"/><path d="M30 24c0-6 4-10 8-10s8 4 8 10"/><path d="M70 24c0-4 3-7 6-7s6 3 6 7"/><path d="M48 8l4-5 4 5"/></svg>'
+];
+
+function lunaBookEsc(v) {
+    return breezeEsc(v);
+}
+
+/* 书册内的功能图标统一走思源内置 symbol，避免自绘图标与主题/图标包不一致 */
+function lunaBookIcon(name, extraClass) {
+    return '<svg class="icon' + (extraClass ? ' ' + extraClass : '') + '"><use xlink:href="#' + name + '"></use></svg>';
+}
+
+function lunaBookHash(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return h;
+}
+
+/* note.time → Date（兼容 "YYYY-MM-DD HH:mm" 与带秒格式） */
+function lunaBookTime(note) {
+    const s = String((note && note.time) || '').trim();
+    if (!s) return null;
+    const d = new Date(s.replace(/-/g, '/'));
+    return isNaN(d.getTime()) ? null : d;
+}
+
+function lunaBookDateKey(note) {
+    const s = String((note && note.time) || '').trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+}
+
+function lunaBookYear(note) {
+    const d = lunaBookTime(note);
+    return d ? d.getFullYear() : null;
+}
+
+function lunaBookStore(plugin) {
+    if (!plugin.data[BOOK_STORAGE] || typeof plugin.data[BOOK_STORAGE] !== 'object') {
+        plugin.data[BOOK_STORAGE] = { books: [], prefs: {} };
+    }
+    const store = plugin.data[BOOK_STORAGE];
+    if (!Array.isArray(store.books)) store.books = [];
+    if (!store.prefs || typeof store.prefs !== 'object') store.prefs = {};
+    return store;
+}
+
+function lunaBookPrefs(plugin) {
+    const prefs = lunaBookStore(plugin).prefs;
+    const get = (key, fallback) => (typeof plugin._getPluginSetting === 'function'
+        ? plugin._getPluginSetting(key, fallback)
+        : fallback);
+    return {
+        includeArchived: get('bookIncludeArchived', false) === true,
+        /* 纸张统一跟随思源主题，不再提供多套底色 / 肌理 */
+        paper: 'theme',
+        texture: 'none',
+        fontSize: Number(prefs.fontSize) || Number(get('bookDefaultFontSize', 16)) || 16
+    };
+}
+
+/* 单本书的阅读设置：books 里按 id 存 reading，只保留字号与上次读到 */
+function lunaBookReading(plugin, book) {
+    const base = lunaBookPrefs(plugin);
+    const saved = (book && book.reading) || {};
+    const size = Number(saved.fontSize);
+    return {
+        paper: 'theme',
+        texture: 'none',
+        fontSize: size >= 13 && size <= 22 ? size : base.fontSize,
+        lastNoteId: saved.lastNoteId ? String(saved.lastNoteId) : ''
+    };
+}
+
+function lunaBookReadingPayload(book, reading) {
+    return {
+        id: book.id,
+        type: book.type,
+        year: book.year,
+        tags: book.tags || [],
+        keyword: book.keyword || '',
+        title: book.title,
+        cover: book.cover || null,
+        reading: Object.assign({}, reading),
+        createdAt: book.createdAt || null
+    };
+}
+
+/* 局部更新某本书的阅读状态（字号 / 上次读到），其余字段原样保留 */
+function lunaBookPersistReading(plugin, book, patch) {
+    const store = lunaBookStore(plugin);
+    const idx = store.books.findIndex(b => b && b.id === book.id);
+    const next = Object.assign({}, (book && book.reading) || {}, patch);
+    const payload = lunaBookReadingPayload(book, next);
+    if (idx >= 0) store.books[idx] = Object.assign({}, store.books[idx], payload);
+    else store.books.push(payload);
+    book.reading = next;
+    plugin.saveData(BOOK_STORAGE, store).catch(() => {});
+    return next;
+}
+
+/* 笔记在目录/书页上的标题：优先 note.title，其次正文第一行有效文字 */
+function lunaBookNoteTitle(note) {
+    if (!note) return '';
+    const explicit = String(note.title || '').trim();
+    if (explicit) return explicit;
+    const text = String(note.content || '').replace(/\[MEMO:[^\]]*\]/g, '');
+    const lines = text.split('\n');
+    for (const line of lines) {
+        const clean = line
+            .replace(/^#{1,6}\s*/, '')
+            .replace(/^[-*+]\s+\[[ xX]\]\s*/, '')
+            .replace(/^[-*+]\s+/, '')
+            .replace(/^>\s*/, '')
+            .replace(/#[^\s#]+/g, '')
+            .trim();
+        if (clean) return clean.length > 42 ? clean.slice(0, 42) + '…' : clean;
+    }
+    return '无标题';
+}
+
+function lunaBookFirstImage(note) {
+    if (!note) return '';
+    const parts = breezeGetNoteParts(note);
+    const imgs = (parts.images || []).filter(p => breezeIsImageUrl(p));
+    return imgs[0] || '';
+}
+
+/* 可见笔记（默认排除归档，与清风列表口径一致） */
+function lunaBookVisibleNotes(plugin) {
+    const prefs = lunaBookPrefs(plugin);
+    const all = ((plugin.data[RECORDS_STORAGE] || {}).breezeNotes) || [];
+    return prefs.includeArchived ? all.slice() : all.filter(n => n && !n.archived);
+}
+
+/* 时光册：按年份聚合 + 合并用户改过的封面/书名 */
+function lunaBookYearBooks(plugin) {
+    const store = lunaBookStore(plugin);
+    const notes = lunaBookVisibleNotes(plugin);
+    const buckets = new Map();
+    notes.forEach(note => {
+        const year = lunaBookYear(note);
+        if (!year) return;
+        if (!buckets.has(year)) buckets.set(year, []);
+        buckets.get(year).push(note);
+    });
+    return Array.from(buckets.keys()).sort((a, b) => b - a).map(year => {
+        const id = `year-${year}`;
+        const override = store.books.find(b => b && b.id === id) || {};
+        return {
+            id,
+            type: 'year',
+            year,
+            title: override.title || String(year),
+            cover: override.cover || null,
+            reading: override.reading || null,
+            createdAt: override.createdAt || null
+        };
+    });
+}
+
+function lunaBookThemeBooks(plugin) {
+    return lunaBookStore(plugin).books
+        .filter(b => b && b.type === 'theme')
+        .map(b => Object.assign({}, b, {
+            cover: b.cover || null,
+            reading: b.reading || null
+        }));
+}
+
+function lunaBookAllBooks(plugin) {
+    return [...lunaBookYearBooks(plugin), ...lunaBookThemeBooks(plugin)];
+}
+
+function lunaBookFind(plugin, bookId) {
+    if (!bookId) return null;
+    return lunaBookAllBooks(plugin).find(b => b.id === bookId) || null;
+}
+
+function lunaBookThemeMatch(note, book) {
+    if (!note || !book) return false;
+    const tags = Array.isArray(book.tags) ? book.tags : [];
+    if (tags.length) {
+        const noteTags = breezeExtractTags(note.content || '');
+        const hit = tags.some(t => noteTags.some(nt => nt === t || nt.startsWith(t + '/')));
+        if (!hit) return false;
+    }
+    const kw = String(book.keyword || '').trim().toLowerCase();
+    if (kw) {
+        const hay = (String(note.content || '') + ' ' + String(note.title || '')).toLowerCase();
+        if (!hay.includes(kw)) return false;
+    }
+    return tags.length > 0 || !!kw;
+}
+
+/* 某本书包含的笔记（阅读顺序：从旧到新，像翻一本真正的日记） */
+function lunaBookNotes(plugin, book) {
+    if (!book) return [];
+    const notes = lunaBookVisibleNotes(plugin).filter(note => {
+        if (book.type === 'year') return lunaBookYear(note) === book.year;
+        return lunaBookThemeMatch(note, book);
+    });
+    return notes.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+}
+
+function lunaBookMonthGroups(notes) {
+    const groups = [];
+    const map = new Map();
+    (notes || []).slice().reverse().forEach(note => {
+        const d = lunaBookTime(note);
+        if (!d) return;
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        if (!map.has(key)) {
+            const g = { key, label: `${d.getFullYear()}年${d.getMonth() + 1}月`, notes: [] };
+            map.set(key, g);
+            groups.push(g);
+        }
+        map.get(key).notes.push(note);
+    });
+    return groups;
+}
+
+function lunaBookStats(notes) {
+    const days = new Set();
+    let earliest = null;
+    (notes || []).forEach(note => {
+        const key = lunaBookDateKey(note);
+        if (key) days.add(key);
+        const d = lunaBookTime(note);
+        if (d && (!earliest || d < earliest)) earliest = d;
+    });
+    return {
+        count: (notes || []).length,
+        days: days.size,
+        earliest
+    };
+}
+
+function lunaBookCoverPresetId(book) {
+    const preset = book && book.cover && book.cover.preset;
+    if (preset && BOOK_COVER_PRESETS.some(p => p.id === preset)) return preset;
+    return BOOK_COVER_PRESETS[lunaBookHash((book && book.id) || 'book') % BOOK_COVER_PRESETS.length].id;
+}
+
+/* 封面：优先自定义图片 → 书里最新一张照片 → 预设渐变 */
+function lunaBookCoverImage(plugin, book, notes) {
+    const cover = (book && book.cover) || {};
+    if (cover.type === 'image' && cover.value) return cover.value;
+    const list = notes || lunaBookNotes(plugin, book);
+    for (let i = list.length - 1; i >= 0; i--) {
+        const img = lunaBookFirstImage(list[i]);
+        if (img) return img;
+    }
+    return '';
+}
+
+function lunaBookCoverHtml(plugin, book, notes, opts = {}) {
+    const cover = (book && book.cover) || {};
+    const img = lunaBookCoverImage(plugin, book, notes);
+    const preset = lunaBookCoverPresetId(book);
+    const title = String(book.title || '');
+    const size = cover.fontScale === 's' ? 's' : (cover.fontScale === 'l' ? 'l' : 'm');
+    const tone = cover.tone === 'dark' ? 'dark' : (cover.tone === 'brown' ? 'brown' : 'light');
+    const pos = cover.pos === 'top' ? 'top' : (cover.pos === 'bottom' ? 'bottom' : 'center');
+    const cls = ['north-luna-book-cover', opts.small ? 'is-small' : '', img ? 'has-image' : 'is-preset'].filter(Boolean).join(' ');
+    return `<div class="${cls}" data-preset="${lunaBookEsc(preset)}">
+        ${img
+            ? `<img class="north-luna-book-cover-img" src="${lunaBookEsc(_resolveMediaUrl(img))}" alt="" loading="lazy" decoding="async">`
+            : '<div class="north-luna-book-cover-grad"></div>'}
+        <div class="north-luna-book-cover-veil"></div>
+        <div class="north-luna-book-cover-spine"></div>
+        <div class="north-luna-book-cover-caption pos-${pos} size-${size} tone-${tone}">${lunaBookEsc(title)}</div>
+    </div>`;
+}
+
+function lunaBookRenderShelf(plugin, opts) {
+    const embedded = !!(opts && opts.embedded);
+    const yearBooks = lunaBookYearBooks(plugin);
+    const themeBooks = lunaBookThemeBooks(plugin);
+    const renderCard = (book) => {
+        const notes = lunaBookNotes(plugin, book);
+        const stats = lunaBookStats(notes);
+        const last = book.reading && book.reading.lastNoteId
+            ? notes.findIndex(n => n && String(n.id) === String(book.reading.lastNoteId))
+            : -1;
+        const progress = notes.length && last >= 0 ? Math.round(((last + 1) / notes.length) * 100) : 0;
+        return `<button type="button" class="north-luna-book-card" data-book-id="${lunaBookEsc(book.id)}">
+            <div class="north-luna-book-card-cover">${lunaBookCoverHtml(plugin, book, notes)}</div>
+            <div class="north-luna-book-card-name">${lunaBookEsc(book.title)}</div>
+            <div class="north-luna-book-card-count">${stats.count} 篇 · ${stats.days} 天</div>
+            ${progress ? `<div class="north-luna-book-card-progress"><i style="width:${progress}%"></i></div>` : ''}
+        </button>`;
+    };
+    const yearHtml = yearBooks.length
+        ? yearBooks.map(renderCard).join('')
+        : `<div class="north-luna-book-empty">还没有可以装订的年份<br><span>在清风里写下第一条记录，这里就会长出一本书</span></div>`;
+    const themeHtml = themeBooks.length
+        ? themeBooks.map(renderCard).join('') + `<button type="button" class="north-luna-book-card is-add" data-book-action="new-theme">
+                <div class="north-luna-book-add-cover">${lunaBookIcon('iconAdd')}</div>
+                <div class="north-luna-book-card-name">新建主题册</div>
+                <div class="north-luna-book-card-count">按标签或关键词成册</div>
+            </button>`
+        : `<button type="button" class="north-luna-book-card is-add" data-book-action="new-theme">
+                <div class="north-luna-book-add-cover">${lunaBookIcon('iconAdd')}</div>
+                <div class="north-luna-book-card-name">新建主题册</div>
+                <div class="north-luna-book-card-count">旅途拾光 · 咖啡馆手记</div>
+            </button>`;
+    const topbar = embedded ? `<div class="north-luna-books-topbar">
+        <button type="button" class="north-luna-books-topbar-back" data-book-action="exit" title="${lunaT('返回清风')}">
+            ${lunaBookIcon('iconBack')}
+        </button>
+        <span class="north-luna-books-topbar-title">${lunaT('时光册')}</span>
+    </div>` : '';
+    return `<div class="north-luna-books${embedded ? ' is-embedded' : ''}">
+        ${topbar}
+        <div class="north-luna-books-main">
+            <div class="north-luna-books-section">
+                <div class="north-luna-books-section-head">
+                    <span class="north-luna-books-section-icon">${lunaBookIcon('iconCalendar')}</span>
+                    <span class="north-luna-books-section-title">${lunaT('时光册')}</span>
+                    <span class="north-luna-books-section-hint">${lunaT('按年份自动归档')}</span>
+                </div>
+                <div class="north-luna-books-shelf">${yearHtml}</div>
+            </div>
+            <div class="north-luna-books-section">
+                <div class="north-luna-books-section-head">
+                    <span class="north-luna-books-section-icon">${lunaBookIcon('iconBookmarks')}</span>
+                    <span class="north-luna-books-section-title">${lunaT('主题册')}</span>
+                    <span class="north-luna-books-section-hint">${lunaT('自己圈定的一组日子')}</span>
+                </div>
+                <div class="north-luna-books-shelf">${themeHtml}</div>
+            </div>
+        </div>
+    </div>`;
+}
+
 const SIDEBAR_VIEWS = [
     { id: "notes", icon: "iconSparkles", title: "清风", render: (plugin) => `
         <div class="north-breeze-container">
@@ -4973,6 +5337,12 @@ const SIDEBAR_VIEWS = [
                             </span>
                             <span class="north-breeze-menu-text">${lunaT('本周记录')}</span>
                         </div>
+                        <div class="north-breeze-menu-item" data-breeze-subview="books">
+                            <span class="north-breeze-menu-icon">
+                                <svg class="north-breeze-menu-icon-svg"><use xlink:href="#iconBookmarks"></use></svg>
+                            </span>
+                            <span class="north-breeze-menu-text">${lunaT('时光册')}</span>
+                        </div>
                     </div>
 
                     <!-- 全部标签（动态渲染：每条笔记提取 #标签 后构建层级树；支持多级 父/子） -->
@@ -5057,6 +5427,7 @@ const SIDEBAR_VIEWS = [
                     <div class="north-breeze-notes-list" id="breeze-notes-list">
                         ${buildBreezeNotes([], '', false, 'tile', '月亮', '')}
                     </div>
+                    <div class="north-breeze-book-host" id="breeze-book-host" hidden></div>
                 </div>
             </div>
             <!-- 按日期筛选：清风日历弹层（与朋友圈日历同款结构与样式） -->
@@ -5283,7 +5654,8 @@ const DEFAULT_COVER_SVG = `<svg class="north-luna-moments-cover-img" viewBox="0 
 /* 模块级插件实例引用（供方法简写作用域内安全调用插件级方法，避免 this.plugin 取不到） */
 let PLUGIN_REF = null;
 
-/* 移动端底部标签栏固定显示的视图（仿轻语：清风/统计/LifeLog/朋友圈） */
+/* 移动端底部标签栏固定显示的视图（清风/统计/LifeLog/朋友圈）
+   时光册不再作为独立视图，改为清风内的子视图 */
 const MOBILE_TABBAR_VIEWS = ['notes', 'chart', 'lifelog', 'globe'];
 
 /* 左侧栏+移动端底部标签栏默认图标 */
@@ -5324,6 +5696,7 @@ module.exports = class NorthLunaPlugin extends Plugin {
         if (!this.data[SETTINGS_STORAGE]) this.data[SETTINGS_STORAGE] = { activeView: "notes", settings: { resourceStorage: 'public' }, navHidden: {}, navOrder: [], navIcons: {}, navNames: {}, mobileNavHidden: {}, mobileNavIcons: {}, mobileNavNames: {}, mobileNavOrder: [] };
         if (!this.data[MOMENTS_STORAGE]) this.data[MOMENTS_STORAGE] = { config: { nickname: '月亮', signature: '言念君子，温其如玉' }, items: [] };
         if (!this.data[TRAVEL_STORAGE]) this.data[TRAVEL_STORAGE] = { trips: [], groups: [] };
+        if (!this.data[BOOK_STORAGE]) this.data[BOOK_STORAGE] = { books: [], prefs: {} };
 
         // 朋友圈临时筛选状态（不持久化，刷新视图后重置）
         this.momentsMoodFilter = null;
@@ -5431,6 +5804,14 @@ module.exports = class NorthLunaPlugin extends Plugin {
                 if (syncMigrated) this.saveData(SETTINGS_STORAGE, d).catch(() => {});
             }
             this.data[SETTINGS_STORAGE] = d;
+            /* 时光册已并入清风子视图，旧版本遗留的 activeView='book' 需要迁回清风，
+               否则启动时会找不到视图、落在错误页 */
+            if (d.activeView === 'book') {
+                d.activeView = 'notes';
+                this.saveData(SETTINGS_STORAGE, d).catch(() => {});
+            }
+            if (Array.isArray(d.navOrder)) d.navOrder = d.navOrder.filter(id => id !== 'book');
+            if (Array.isArray(d.mobileNavOrder)) d.mobileNavOrder = d.mobileNavOrder.filter(id => id !== 'book');
             // 兼容旧版本遗留的「隐藏公共目录图标」代码片段：自动禁用，避免遗留全局规则继续隐藏 .img__net
             this._legacyDisablePublicIconSnippet().catch(() => {});
             // 数据加载完毕后再注册桌面端 Dock（此时 settings 已就绪，breezeDockEnabled 可正确读取）
@@ -5466,7 +5847,28 @@ module.exports = class NorthLunaPlugin extends Plugin {
             }
         }).catch(() => {});
 
-        // 5. 所有数据加载完毕 → 检测轻语旧数据
+        // 5. 加载书册数据（只存封面/主题册配置，笔记内容仍实时取自清风）
+        this.loadData(BOOK_STORAGE).then(data => {
+            const d = (data && typeof data === "object") ? data : null;
+            if (!d) {
+                this.data[BOOK_STORAGE] = { books: [], prefs: {} };
+            } else {
+                if (!Array.isArray(d.books)) d.books = [];
+                if (!d.prefs || typeof d.prefs !== 'object') d.prefs = {};
+                this.data[BOOK_STORAGE] = d;
+            }
+            /* 书册数据是异步读盘的：如果用户一打开插件就切到书册，首帧可能先按空配置渲染。
+               读完后只在书册视图仍可见时补一次刷新，其它视图不动。 */
+            const refreshBook = (ctx) => {
+                if (!ctx || !ctx.container || ctx.activeViewId !== 'notes') return;
+                const host = ctx.container.querySelector('#breeze-book-host');
+                if (host && !host.hidden && host.childElementCount) this._renderBookView(host, { embedded: true, onExit: this._bookExitHandler });
+            };
+            try { refreshBook(this._siyuTab); } catch (e) { /* noop */ }
+            try { refreshBook(this._lunaDockCtx); } catch (e) { /* noop */ }
+        }).catch(() => {});
+
+        // 6. 所有数据加载完毕 → 检测轻语旧数据
         Promise.all([_loadRecords, _loadSettings]).then(() => {
             this._maybeAutoImportLumina();
             /* MCP 收件箱：等 notes / settings 就绪后再开始轮询，
@@ -5479,6 +5881,15 @@ module.exports = class NorthLunaPlugin extends Plugin {
             init() {
                 this.plugin = plugin;
                 this.container = this.element;
+                /* PC 标签页若被关闭，视图缓存的 DOM 仍在内存里；书册的阅读快捷键
+                   是挂到 document 上的，必须随标签页销毁一起解绑。 */
+                this.destroy = () => {
+                    if (plugin._siyuTab === this) plugin._siyuTab = null;
+                    if (plugin._bookKeyHandler) {
+                        document.removeEventListener('keydown', plugin._bookKeyHandler);
+                        plugin._bookKeyHandler = null;
+                    }
+                };
                 /* 思源标签页容器（.fn__flex-1）默认 overflow:auto，会多出一条右侧滚动条；
                    内层视图各自负责滚动，这里标记后由 CSS 隐藏外层滚动条 */
                 this.element.classList.add('north-luna-tab-panel');
@@ -6095,6 +6506,8 @@ module.exports = class NorthLunaPlugin extends Plugin {
                     const view = SIDEBAR_VIEWS.find(v => v.id === this.activeViewId) || SIDEBAR_VIEWS[0];
                     const body = this.container.querySelector('.north-luna-main-body');
                     if (!body) return;
+                    /* 书册的 padding/背景类只属于书册视图，切到别的视图时必须摘掉 */
+                    body.classList.remove('north-luna-book-body', 'is-book-detail-mode');
                     const targetViewId = view.id;
                     const currentViewId = body._currentViewId || null;
                     if (!this._viewDomCache) this._viewDomCache = {};
@@ -6213,7 +6626,9 @@ module.exports = class NorthLunaPlugin extends Plugin {
                             // 笔记列表内容按子视图（全部笔记 / 每日回顾 / 本周记录）渲染
                             if (list) {
                                 const allNotes = plugin.data[RECORDS_STORAGE].breezeNotes || [];
-                                if (this.breezeSubView === 'review') {
+                                if (this.breezeSubView === 'books') {
+                                    this._renderBreezeSubView();
+                                } else if (this.breezeSubView === 'review') {
                                     if (this._breezeReviewStarted) this._renderBreezeReviewNotes(list);
                                     else this._renderBreezeReview(list);
                                 } else if (this.breezeSubView === 'week') {
@@ -7540,6 +7955,11 @@ module.exports = class NorthLunaPlugin extends Plugin {
                                 this._syncBreezeQuickFilterUI();
                             }
                             if (sv !== 'review') this._breezeReviewStarted = false;
+                            if (sv === 'books') {
+                                plugin._resetBookState();
+                            } else {
+                                plugin._detachBookKeyHandlers();
+                            }
                             items.forEach(x => x.classList.remove('active'));
                             mi.classList.add('active');
                             this.breezePage = 1;
@@ -7902,6 +8322,34 @@ module.exports = class NorthLunaPlugin extends Plugin {
                 this._renderBreezeSubView = () => {
                     const list = this.container.querySelector('#breeze-notes-list');
                     if (!list) return;
+                    /* ===== 时光册：作为清风子视图嵌入，复用右侧内容区 =====
+                       进入时隐藏输入区与笔记列表，把书册渲染到独立宿主；
+                       退出时移除宿主并恢复列表与输入区。 */
+                    const bookHost = this.container.querySelector('#breeze-book-host');
+                    const inputArea = this.container.querySelector('.north-breeze-input-area');
+                    if (bookHost) {
+                        const inBooks = this.breezeSubView === 'books';
+                        bookHost.hidden = !inBooks;
+                        list.hidden = inBooks;
+                        if (inputArea) inputArea.style.display = inBooks ? 'none' : '';
+                        if (inBooks) {
+                            plugin._renderBookView(bookHost, {
+                                embedded: true,
+                                onExit: () => {
+                                    plugin._detachBookKeyHandlers();
+                                    this.breezeSubView = 'all';
+                                    this.breezePage = 1;
+                                    this.container.querySelectorAll('.north-breeze-menu-item').forEach(mi => {
+                                        mi.classList.toggle('active', mi.dataset.breezeSubview === 'all');
+                                    });
+                                    this._renderBreezeSubView();
+                                }
+                            });
+                            return;
+                        }
+                        plugin._detachBookKeyHandlers();
+                        bookHost.innerHTML = '';
+                    }
                     let notes = plugin.data[RECORDS_STORAGE].breezeNotes || [];
                     // 归档笔记默认不显示在清风主视图中（表格视图可单独筛选查看）
                     // 但若用户在内置检索中选中「已归档」，则本视图仅展示已归档笔记（覆盖默认隐藏）
@@ -8817,6 +9265,15 @@ module.exports = class NorthLunaPlugin extends Plugin {
                             ] },
                             { type: 'input', key: 'galleryTitle', title: '自定义标题', desc: '明月视图顶部显示的标题，留空则使用默认「明月」', default: '明月' },
                             { type: 'toggle', key: 'galleryShowTime', title: '日期显示时分', desc: '开启后明月瀑布流的日期浮层显示到分钟（如「2026-09-12 20:59」）；关闭则只显示日期。默认开启。', default: true }
+                        ]}
+                    ]},
+                    book: { label: '书册设置', icon: 'iconBookmarks', groups: [
+                        { title: '装帧', items: [
+                            { type: 'toggle', key: 'bookIncludeArchived', title: '收录已归档笔记', desc: '开启后，归档的清风笔记也会被装订进书册；关闭则只收录正常笔记。默认关闭。', default: false },
+                            { type: 'slider', key: 'bookDefaultFontSize', title: '阅读字号', desc: '阅读书页时的正文字号，默认 16。', default: 16, min: 13, max: 22, step: 1 }
+                        ]},
+                        { title: '说明', items: [
+                            { type: 'button', action: 'openBooks', title: '打开书册', desc: '书册由清风笔记自动装订而成：时光册按年份归档，主题册按标签或关键词收集。删除书册不会影响任何一条笔记。', buttonText: '去书架看看' }
                         ]}
                     ]},
                     moments: { label: '朋友圈设置', title: '朋友圈', icon: 'iconRiffCard', groups: [
@@ -11086,6 +11543,20 @@ module.exports = class NorthLunaPlugin extends Plugin {
                 this._handleSettingsAction = (action, btn) => {
                     if (action === "openQuickNote") {
                         try { plugin._toggleQuickNoteWindow(); } catch (e) { plugin._openQuickNoteOverlay(); }
+                    } else if (action === "openBooks") {
+                        plugin._resetBookState();
+                        if (plugin.isMobile && plugin._lunaDockCtx) {
+                            /* 移动端没有 tab：设置页其实挂在 Dock 上下文里，
+                               这里必须切 Dock 的视图，否则 activeViewId 变了但界面不动。 */
+                            const dctx = plugin._lunaDockCtx;
+                            dctx._mobileBreezeSubView = 'books';
+                            if (dctx.activeViewId !== 'notes') plugin._switchView(dctx, 'notes');
+                            else dctx.renderMain();
+                        } else {
+                            this.breezeSubView = 'books';
+                            if (this.activeViewId !== 'notes') this.switchView('notes');
+                            else this.renderMain();
+                        }
                     } else if (action === "exportMoments") {
                         const data = JSON.stringify(plugin.momentsData, null, 2);
                         const blob = new Blob([data], { type: "application/json" });
@@ -15425,6 +15896,8 @@ module.exports = class NorthLunaPlugin extends Plugin {
         this._closeBreezeSidebar(ctx);
         this._closeLifeLogSidebar(ctx);
         this._closeMobileInputSheet(ctx);
+        /* 离开书册时立刻解绑翻页 / 层级返回快捷键，避免快捷键串到其它视图 */
+        this._detachBookKeyHandlers();
         /* 切换视图时收起移动端搜索栏 */
         const mobileSearchBar3 = ctx.container.querySelector('#luna-mobile-search-bar');
         if (mobileSearchBar3) mobileSearchBar3.classList.remove('show');
@@ -19007,6 +19480,835 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
      * - 中心行程节点 + 若干 Day 分支 + 打卡点（含时长与配图）
      * - 支持横向滚动与缩放（0.4x 至 1.5x）
      * ============================================================ */
+    /* ============================================================
+     * 书册视图：书架 → 目录 → 翻页阅读
+     * 全部数据由清风笔记实时聚合，装帧信息存在 lumina-books
+     * ============================================================ */
+    _bookState() {
+        if (!this._bookViewState) this._bookViewState = { mode: 'shelf', bookId: null, page: 0, styleOpen: false };
+        if (typeof this._bookViewState.styleOpen !== 'boolean') this._bookViewState.styleOpen = false;
+        if (!this._bookViewState.collapsedToc || typeof this._bookViewState.collapsedToc !== 'object') {
+            this._bookViewState.collapsedToc = {};
+        }
+        return this._bookViewState;
+    }
+
+    _resetBookState() {
+        const state = this._bookState();
+        state.mode = 'shelf';
+        state.bookId = null;
+        state.page = 0;
+        state.styleOpen = false;
+        return state;
+    }
+
+    _detachBookKeyHandlers() {
+        if (this._bookKeyHandler) {
+            document.removeEventListener('keydown', this._bookKeyHandler);
+            this._bookKeyHandler = null;
+        }
+        if (this._bookNavKeyHandler) {
+            document.removeEventListener('keydown', this._bookNavKeyHandler);
+            this._bookNavKeyHandler = null;
+        }
+    }
+
+    _renderBookView(body, opts) {
+        this._bookActiveBody = body;
+        this._bookEmbedded = !!(opts && opts.embedded);
+        this._bookExitHandler = (opts && typeof opts.onExit === 'function') ? opts.onExit : null;
+        const state = this._bookState();
+        let book = null;
+        /* 同一宿主里切换层级（书架 ⇄ 详情 ⇄ 阅读）时，滚动位置要跟着层级走：
+           否则从滚动过的书架点进新书，详情页会停在半页，顶部标题和封面卡看不到 */
+        const prevMode = body._bookRenderedMode || null;
+        const prevBookId = body._bookRenderedBookId || null;
+        const modeChanged = prevMode !== state.mode || (state.mode !== 'shelf' && prevBookId !== state.bookId);
+        /* 每次重建书册视图都先清掉上一次挂在 document 上的翻页快捷键，
+           避免从阅读页切到别的视图后左右方向键仍然在偷偷翻书 */
+        this._detachBookKeyHandlers();
+        if (state.mode !== 'shelf') {
+            book = lunaBookFind(this, state.bookId);
+            if (!book) {
+                state.mode = 'shelf';
+                state.bookId = null;
+                state.page = 0;
+            }
+        }
+        body.classList.add('north-luna-book-body');
+        body.classList.toggle('is-book-embedded', this._bookEmbedded);
+        /* 详情页由内部目录区域独立滚动，外层宿主不再滚动，
+           避免上一次书架/阅读页的 scrollTop 把标题栏和封面卡顶出视口 */
+        body.classList.toggle('is-book-detail-mode', state.mode === 'detail');
+        body.style.cssText = this._bookEmbedded
+            ? 'flex:1;overflow-y:auto;overflow-x:hidden;padding:0;background:transparent;'
+            : 'flex:1;overflow-y:auto;overflow-x:hidden;padding:0;background:var(--b3-theme-background);';
+        body._bookRenderedMode = state.mode;
+        body._bookRenderedBookId = state.bookId;
+        if (state.mode === 'read' && book) this._renderBookReader(body, book);
+        else if (state.mode === 'detail' && book) this._renderBookDetail(body, book);
+        else this._renderBookShelf(body);
+        if (modeChanged || state.mode === 'detail') body.scrollTop = 0;
+
+        const rerender = () => this._renderBookView(body, { embedded: this._bookEmbedded, onExit: this._bookExitHandler });
+        /* 书架 / 目录层级的 Escape：目录 → 书架 → 退出时光册（阅读页由 _bookKeyHandler 处理） */
+        this._bookNavKeyHandler = (e) => {
+            if (e.key !== 'Escape') return;
+            if (!document.body.contains(body)) {
+                document.removeEventListener('keydown', this._bookNavKeyHandler);
+                this._bookNavKeyHandler = null;
+                return;
+            }
+            if (body.querySelector('.north-luna-book-reader')) return;
+            if (e.target && e.target.closest('input, textarea, [contenteditable="true"]')) return;
+            if (state.mode === 'detail') {
+                e.preventDefault();
+                state.mode = 'shelf';
+                state.bookId = null;
+                state.styleOpen = false;
+                rerender();
+                return;
+            }
+            if (state.mode === 'shelf' && this._bookEmbedded && typeof this._bookExitHandler === 'function') {
+                e.preventDefault();
+                this._bookExitHandler();
+            }
+        };
+        document.addEventListener('keydown', this._bookNavKeyHandler);
+
+        /* 书册内部所有重绘都带上 embedded / onExit，避免点击卡片后丢失返回清风的能力 */
+        this._bookRerender = rerender;
+    }
+
+    /* 书册内部重绘入口：始终沿用当前嵌入状态与退出回调 */
+    _rerenderBook(body) {
+        this._renderBookView(body, { embedded: !!this._bookEmbedded, onExit: this._bookExitHandler });
+    }
+
+    _renderBookShelf(body) {
+        const plugin = this;
+        const state = this._bookState();
+        state.mode = 'shelf';
+        state.styleOpen = false;
+        body.innerHTML = lunaBookRenderShelf(plugin, { embedded: !!plugin._bookEmbedded });
+        const openDetail = (bookId) => {
+            if (!bookId) return;
+            state.mode = 'detail';
+            state.bookId = bookId;
+            state.page = 0;
+            plugin._rerenderBook(body);
+        };
+        body.querySelectorAll('.north-luna-book-card[data-book-id]').forEach(card => {
+            card.addEventListener('click', () => openDetail(card.dataset.bookId));
+        });
+        const exitBtn = body.querySelector('[data-book-action="exit"]');
+        if (exitBtn) exitBtn.addEventListener('click', () => {
+            if (typeof plugin._bookExitHandler === 'function') plugin._bookExitHandler();
+        });
+        const addBtn = body.querySelector('[data-book-action="new-theme"]');
+        if (addBtn) addBtn.addEventListener('click', () => plugin._openBookThemeEditor());
+    }
+
+    _renderBookDetail(body, book) {
+        const plugin = this;
+        const state = this._bookState();
+        const notes = lunaBookNotes(plugin, book);
+        const stats = lunaBookStats(notes);
+        const groups = lunaBookMonthGroups(notes);
+        const reading = lunaBookReading(plugin, book);
+        const created = stats.earliest
+            ? `${stats.earliest.getMonth() + 1}月${stats.earliest.getDate()}日`
+            : '—';
+        const lastIdx = reading.lastNoteId
+            ? notes.findIndex(n => n && String(n.id) === String(reading.lastNoteId))
+            : -1;
+        const progress = notes.length && lastIdx >= 0 ? Math.round(((lastIdx + 1) / notes.length) * 100) : 0;
+        const continueLabel = lastIdx >= 0 ? lunaT('继续阅读') : lunaT('开始阅读');
+        /* 目录按月折叠：折叠状态挂在当前书 id 下，换书 / 重绘都保留 */
+        if (!state.collapsedToc[book.id] || typeof state.collapsedToc[book.id] !== 'object') {
+            state.collapsedToc[book.id] = {};
+        }
+        const collapsedToc = state.collapsedToc[book.id];
+        const tocHtml = groups.length ? groups.map(g => `
+            <div class="north-luna-book-toc-month${collapsedToc[g.key] ? ' is-collapsed' : ''}" data-month-key="${lunaBookEsc(g.key)}">
+                <button type="button" class="north-luna-book-toc-month-head" data-book-action="toggle-month" data-month-key="${lunaBookEsc(g.key)}" aria-expanded="${collapsedToc[g.key] ? 'false' : 'true'}">
+                    <span class="north-luna-book-toc-month-arrow">${lunaBookIcon('iconDown')}</span>
+                    <span class="north-luna-book-toc-month-name">${lunaBookEsc(g.label)}</span>
+                    <span class="north-luna-book-toc-month-count">${g.notes.length} 篇</span>
+                </button>
+                <div class="north-luna-book-toc-month-body"><div class="north-luna-book-toc-month-inner">
+                    ${g.notes.map(note => {
+                        const d = lunaBookTime(note);
+                        const day = d ? `${d.getMonth() + 1}月${d.getDate()}日` : '';
+                        return `<button type="button" class="north-luna-book-toc-row" data-note-id="${lunaBookEsc(note.id)}">
+                            <span class="north-luna-book-toc-date">${lunaBookEsc(day)}</span>
+                            <span class="north-luna-book-toc-title">${lunaBookEsc(lunaBookNoteTitle(note))}</span>
+                        </button>`;
+                    }).join('')}
+                </div></div>
+            </div>
+        `).join('') : `<div class="north-luna-book-toc-empty">${book.type === 'theme'
+            ? '还没有笔记匹配这个主题册<br><span>去编辑主题册，换一个标签或关键词试试</span>'
+            : '这一年还没有写下记录'}</div>`;
+
+        body.innerHTML = `<div class="north-luna-book-detail">
+            <div class="north-luna-book-detail-sticky">
+                <div class="north-luna-book-detail-top">
+                    <button type="button" class="north-luna-book-icon-btn" data-book-action="back" title="${lunaT('返回书架')}">
+                        ${lunaBookIcon('iconBack')}
+                    </button>
+                    <div class="north-luna-book-detail-title">${lunaBookEsc(book.title)}</div>
+                    <div class="north-luna-book-detail-actions">
+                        <button type="button" class="north-luna-book-icon-btn" data-book-action="edit" title="${lunaT('编辑封面')}">
+                            ${lunaBookIcon('iconEdit')}
+                        </button>
+                        ${book.type === 'theme' ? `<button type="button" class="north-luna-book-icon-btn is-danger" data-book-action="delete" title="${lunaT('删除主题册')}">
+                            ${lunaBookIcon('iconTrashcan')}
+                        </button>` : ''}
+                    </div>
+                </div>
+                <div class="north-luna-book-hero">
+                    <div class="north-luna-book-detail-cover">${lunaBookCoverHtml(plugin, book, notes, { small: true })}</div>
+                    <div class="north-luna-book-hero-info">
+                        <div class="north-luna-book-detail-meta">
+                            <div class="north-luna-book-detail-meta-row">
+                                <span class="north-luna-book-detail-meta-icon">${lunaBookIcon('iconCalendar')}</span>
+                                <span>${lunaT('已记录')} <b>${stats.days}</b> ${lunaT('天')}</span>
+                            </div>
+                            <div class="north-luna-book-detail-meta-row">
+                                <span class="north-luna-book-detail-meta-icon">${lunaBookIcon('iconEdit')}</span>
+                                <span>${lunaT('共写了')} <b>${stats.count}</b> ${lunaT('篇日记')}</span>
+                            </div>
+                            <div class="north-luna-book-detail-meta-row">
+                                <span class="north-luna-book-detail-meta-icon">${lunaBookIcon('iconClock')}</span>
+                                <span>${book.type === 'theme' ? lunaT('最早一篇') : lunaT('创建于')} <b>${lunaBookEsc(created)}</b></span>
+                            </div>
+                            ${book.type === 'theme' && book.keyword ? `<div class="north-luna-book-detail-meta-row">
+                                <span class="north-luna-book-detail-meta-icon">${lunaBookIcon('iconSearch')}</span>
+                                <span>${lunaT('关键词')} <b>${lunaBookEsc(book.keyword)}</b></span>
+                            </div>` : ''}
+                        </div>
+                        ${book.type === 'theme' && (book.tags || []).length ? `<div class="north-luna-book-detail-tags">${book.tags.map(t => `<span>#${lunaBookEsc(t)}</span>`).join('')}</div>` : ''}
+                        <div class="north-luna-book-progress">
+                            <div class="north-luna-book-progress-head">
+                                <span>${lunaT('阅读进度')}</span>
+                                <b>${progress}%</b>
+                            </div>
+                            <div class="north-luna-book-progress-bar"><i style="width:${progress}%"></i></div>
+                        </div>
+                        <div class="north-luna-book-hero-actions">
+                            <button type="button" class="north-luna-book-primary" data-book-action="read" ${notes.length ? '' : 'disabled'}>
+                                ${notes.length ? continueLabel : lunaT('还没有内容')}
+                            </button>
+                            ${lastIdx > 0 ? `<button type="button" class="north-luna-book-secondary" data-book-action="read-start">${lunaT('从第一页开始')}</button>` : ''}
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="north-luna-book-toc">
+                <div class="north-luna-book-toc-head">
+                    <span class="north-luna-book-toc-head-title">${lunaT('目录')}</span>
+                    <span class="north-luna-book-toc-head-count">${notes.length} ${lunaT('篇')}</span>
+                </div>
+                <div class="north-luna-book-toc-list">${tocHtml}</div>
+            </div>
+        </div>`;
+
+        const back = body.querySelector('[data-book-action="back"]');
+        if (back) back.addEventListener('click', () => {
+            state.mode = 'shelf';
+            state.bookId = null;
+            plugin._rerenderBook(body);
+        });
+        const readBtn = body.querySelector('[data-book-action="read"]');
+        if (readBtn && notes.length) readBtn.addEventListener('click', () => {
+            state.mode = 'read';
+            state.page = lastIdx >= 0 ? lastIdx : 0;
+            state.styleOpen = false;
+            plugin._rerenderBook(body);
+        });
+        const readStart = body.querySelector('[data-book-action="read-start"]');
+        if (readStart) readStart.addEventListener('click', () => {
+            state.mode = 'read';
+            state.page = 0;
+            state.styleOpen = false;
+            plugin._rerenderBook(body);
+        });
+        const editBtn = body.querySelector('[data-book-action="edit"]');
+        if (editBtn) editBtn.addEventListener('click', () => plugin._openBookCoverEditor(book.id));
+        const delBtn = body.querySelector('[data-book-action="delete"]');
+        if (delBtn) delBtn.addEventListener('click', () => {
+            const doDelete = () => {
+                const store = lunaBookStore(plugin);
+                store.books = store.books.filter(b => !(b && b.id === book.id));
+                plugin.saveData(BOOK_STORAGE, store).catch(() => {});
+                state.mode = 'shelf';
+                state.bookId = null;
+                plugin._rerenderBook(body);
+            };
+            if (confirm) confirm(lunaT('删除主题册'), lunaT('只会删掉这本册子的装帧，笔记本身不会受影响。确定删除吗？'), doDelete);
+            else doDelete();
+        });
+        body.querySelectorAll('.north-luna-book-toc-row').forEach(row => {
+            row.addEventListener('click', () => {
+                const idx = notes.findIndex(n => n && String(n.id) === String(row.dataset.noteId));
+                state.mode = 'read';
+                state.page = idx >= 0 ? idx : 0;
+                state.styleOpen = false;
+                plugin._rerenderBook(body);
+            });
+        });
+        /* 按月折叠：直接切 DOM 类，避免整页重绘导致目录滚动位置跳回顶部 */
+        body.querySelectorAll('[data-book-action="toggle-month"]').forEach(head => {
+            head.addEventListener('click', () => {
+                const key = head.dataset.monthKey;
+                const month = head.closest('.north-luna-book-toc-month');
+                if (!key || !month) return;
+                const collapsed = !month.classList.contains('is-collapsed');
+                month.classList.toggle('is-collapsed', collapsed);
+                head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                collapsedToc[key] = collapsed;
+            });
+        });
+    }
+
+    _renderBookReader(body, book) {
+        const plugin = this;
+        const state = this._bookState();
+        const notes = lunaBookNotes(plugin, book);
+        if (!notes.length) {
+            state.mode = 'detail';
+            plugin._rerenderBook(body);
+            return;
+        }
+        if (state.page >= notes.length) state.page = notes.length - 1;
+        if (state.page < 0) state.page = 0;
+        const note = notes[state.page];
+        const prefs = lunaBookReading(plugin, book);
+        const d = lunaBookTime(note);
+        const dayNum = d ? String(d.getDate()) : '';
+        const monthLabel = d ? `${d.getFullYear()} 年 ${d.getMonth() + 1} 月` : '';
+        const week = d ? '星期' + ['日', '一', '二', '三', '四', '五', '六'][d.getDay()] : '';
+        const art = BOOK_FOOTER_ARTS[lunaBookHash(note.id) % BOOK_FOOTER_ARTS.length];
+        const storage = plugin.data[RECORDS_STORAGE] || {};
+        const pageCss = `--book-font-size:${Math.max(13, Math.min(22, prefs.fontSize))}px;`;
+
+        body.innerHTML = `<div class="north-luna-book-reader" style="${pageCss}">
+            <div class="north-luna-book-reader-top">
+                <button type="button" class="north-luna-book-icon-btn" data-book-action="back-detail" title="${lunaT('返回目录')}">
+                    ${lunaBookIcon('iconBack')}
+                </button>
+                <div class="north-luna-book-reader-top-title">${lunaBookEsc(book.title)}</div>
+                <button type="button" class="north-luna-book-icon-btn" data-book-action="reader-style" title="${lunaT('阅读设置')}">
+                    ${lunaBookIcon('iconSettings')}
+                </button>
+                <button type="button" class="north-luna-book-icon-btn" data-book-action="reader-toc" title="${lunaT('目录')}">
+                    ${lunaBookIcon('iconList')}
+                </button>
+            </div>
+            <div class="north-luna-book-style-panel" ${state.styleOpen ? '' : 'hidden'}>
+                <div class="north-luna-book-style-row">
+                    <span class="north-luna-book-style-label">${lunaT('字号')}</span>
+                    <div class="north-luna-book-style-chips">
+                        <button type="button" class="north-luna-book-style-chip" data-font-size="-1">A－</button>
+                        <span class="north-luna-book-style-size">${prefs.fontSize}</span>
+                        <button type="button" class="north-luna-book-style-chip" data-font-size="1">A＋</button>
+                    </div>
+                </div>
+            </div>
+            <div class="north-luna-book-page">
+                <div class="north-luna-book-page-head">
+                    <div class="north-luna-book-page-day">
+                        <span class="north-luna-book-page-day-num">${lunaBookEsc(dayNum)}</span>
+                        <span class="north-luna-book-page-day-meta">
+                            <span>${lunaBookEsc(monthLabel)}</span>
+                            <span class="north-luna-book-page-week">${lunaBookEsc(week)}</span>
+                        </span>
+                    </div>
+                </div>
+                ${note.title ? `<div class="north-luna-book-page-title">${lunaBookEsc(note.title)}</div>` : ''}
+                <div class="north-luna-book-page-content">${breezeRenderContent(breezeGetNoteParts(note), '', storage)}</div>
+                <div class="north-luna-book-page-footer">
+                    <span class="north-luna-book-page-art">${art}</span>
+                    <span class="north-luna-book-page-num">${state.page + 1} / ${notes.length}</span>
+                </div>
+            </div>
+            <div class="north-luna-book-reader-nav">
+                <button type="button" class="north-luna-book-turn" data-book-action="prev" ${state.page === 0 ? 'disabled' : ''}>${lunaBookIcon('iconLeft')}<span>${lunaT('上一页')}</span></button>
+                <button type="button" class="north-luna-book-turn" data-book-action="next" ${state.page >= notes.length - 1 ? 'disabled' : ''}><span>${lunaT('下一页')}</span>${lunaBookIcon('iconRight')}</button>
+            </div>
+        </div>`;
+
+        /* 记录「上次读到」：翻页即写入，详情页据此显示进度并从断点继续 */
+        const remember = () => {
+            lunaBookPersistReading(plugin, book, { lastNoteId: String(note.id) });
+            prefs.lastNoteId = String(note.id);
+        };
+        remember();
+
+        const go = (delta) => {
+            const target = state.page + delta;
+            if (target < 0 || target >= notes.length) return;
+            state.page = target;
+            plugin._rerenderBook(body);
+        };
+        const backDetail = body.querySelector('[data-book-action="back-detail"]');
+        if (backDetail) backDetail.addEventListener('click', () => {
+            state.mode = 'detail';
+            state.styleOpen = false;
+            plugin._rerenderBook(body);
+        });
+        const toc = body.querySelector('[data-book-action="reader-toc"]');
+        if (toc) toc.addEventListener('click', () => {
+            state.mode = 'detail';
+            state.styleOpen = false;
+            plugin._rerenderBook(body);
+        });
+        const styleBtn = body.querySelector('[data-book-action="reader-style"]');
+        const stylePanel = body.querySelector('.north-luna-book-style-panel');
+        if (styleBtn) styleBtn.classList.toggle('is-active', state.styleOpen);
+        if (stylePanel) stylePanel.querySelectorAll('[data-font-size]').forEach(btn => {
+            const delta = Number(btn.dataset.fontSize) || 0;
+            btn.disabled = (delta < 0 && prefs.fontSize <= 13) || (delta > 0 && prefs.fontSize >= 22);
+        });
+        if (styleBtn && stylePanel) styleBtn.addEventListener('click', () => {
+            state.styleOpen = !state.styleOpen;
+            stylePanel.hidden = !state.styleOpen;
+            styleBtn.classList.toggle('is-active', state.styleOpen);
+        });
+        const saveReading = (next) => {
+            const reader = body.querySelector('.north-luna-book-reader');
+            if (!reader) return;
+            const store = lunaBookStore(plugin);
+            const idx = store.books.findIndex(b => b && b.id === book.id);
+            const payload = lunaBookReadingPayload(book, next);
+            if (idx >= 0) store.books[idx] = Object.assign({}, store.books[idx], payload);
+            else store.books.push(payload);
+            book.reading = Object.assign({}, next);
+            plugin.saveData(BOOK_STORAGE, store).catch(() => {});
+            reader.className = 'north-luna-book-reader';
+            reader.style.setProperty('--book-font-size', next.fontSize + 'px');
+            body.querySelectorAll('[data-font-size]').forEach(btn => {
+                const delta = Number(btn.dataset.fontSize) || 0;
+                btn.disabled = (delta < 0 && next.fontSize <= 13) || (delta > 0 && next.fontSize >= 22);
+            });
+            const sizeEl = body.querySelector('.north-luna-book-style-size');
+            if (sizeEl) sizeEl.textContent = next.fontSize;
+            prefs.paper = next.paper;
+            prefs.texture = next.texture;
+            prefs.fontSize = next.fontSize;
+        };
+        if (stylePanel) {
+            stylePanel.querySelectorAll('[data-font-size]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const delta = Number(btn.dataset.fontSize) || 0;
+                    const next = Math.max(13, Math.min(22, prefs.fontSize + delta));
+                    if (next !== prefs.fontSize) saveReading(Object.assign({}, prefs, { fontSize: next }));
+                });
+            });
+        }
+        const prev = body.querySelector('[data-book-action="prev"]');
+        if (prev) prev.addEventListener('click', () => go(-1));
+        const next = body.querySelector('[data-book-action="next"]');
+        if (next) next.addEventListener('click', () => go(1));
+
+        /* 书页里的图片 / 视频：点击看大图（复用朋友圈媒体查看器，支持缩放与左右翻） */
+        body.querySelectorAll('.north-luna-book-page [data-kind="image"], .north-luna-book-page [data-kind="video"]').forEach(el => {
+            el.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const kind = el.getAttribute('data-kind');
+                const raw = el.getAttribute('data-src') || el.getAttribute('src') || '';
+                if (!raw || typeof plugin.showMomentsMediaPreview !== 'function') return;
+                const src = breezeStripTimeFragment(raw).replace(/^\//, '');
+                const all = Array.from(body.querySelectorAll('.north-luna-book-page [data-kind="image"], .north-luna-book-page [data-kind="video"]'));
+                const list = all.map(node => ({
+                    src: breezeStripTimeFragment(node.getAttribute('data-src') || node.getAttribute('src') || '').replace(/^\//, ''),
+                    isVideo: node.getAttribute('data-kind') === 'video'
+                })).filter(m => m.src);
+                const idx = Math.max(0, list.findIndex(m => m.src === src));
+                plugin.showMomentsMediaPreview(list.length ? list : [{ src, isVideo: kind === 'video' }], idx);
+            });
+        });
+
+        /* 点击页面左右三分之一翻页（移动端最顺手），点到图片/链接不触发 */
+        const page = body.querySelector('.north-luna-book-page');
+        if (page) page.addEventListener('click', (e) => {
+            if (e.target.closest('img, video, a, button, .north-breeze-image-grid')) return;
+            const rect = page.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            if (x < rect.width * 0.3) go(-1);
+            else if (x > rect.width * 0.7) go(1);
+        });
+
+        /* 键盘左右翻页：只在阅读视图挂一次，切走后自动移除 */
+        this._bookKeyHandler = (e) => {
+            if (!document.body.contains(body) || !body.querySelector('.north-luna-book-reader')) {
+                document.removeEventListener('keydown', this._bookKeyHandler);
+                this._bookKeyHandler = null;
+                return;
+            }
+            if (e.target && e.target.closest('input, textarea, [contenteditable="true"]')) return;
+            if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+            else if (e.key === 'Escape') {
+                e.preventDefault();
+                if (state.styleOpen) {
+                    state.styleOpen = false;
+                    const panel = body.querySelector('.north-luna-book-style-panel');
+                    const btn = body.querySelector('[data-book-action="reader-style"]');
+                    if (panel) panel.hidden = true;
+                    if (btn) btn.classList.remove('is-active');
+                    return;
+                }
+                state.mode = 'detail';
+                state.styleOpen = false;
+                plugin._rerenderBook(body);
+            }
+        };
+        document.addEventListener('keydown', this._bookKeyHandler);
+    }
+
+    _openBookCoverEditor(bookId) {
+        const plugin = this;
+        const book = lunaBookFind(plugin, bookId);
+        if (!book) return;
+        const store = lunaBookStore(plugin);
+        const notes = lunaBookNotes(plugin, book);
+        const existing = store.books.find(b => b && b.id === bookId) || {};
+        const draft = {
+            title: existing.title || book.title || '',
+            cover: Object.assign({ preset: lunaBookCoverPresetId(book), type: 'preset', value: '', fontScale: 'm', tone: 'light', pos: 'center' }, existing.cover || {})
+        };
+        if (draft.cover.type === 'image' && !draft.cover.value) draft.cover.type = 'preset';
+
+        const overlay = document.createElement('div');
+        overlay.className = 'north-luna-book-editor-overlay';
+        overlay.innerHTML = `<div class="north-luna-book-editor-backdrop"></div>
+            <div class="north-luna-book-editor" role="dialog" aria-modal="true">
+                <div class="north-luna-book-editor-head">
+                    <button type="button" class="north-luna-book-editor-cancel">${lunaT('取消')}</button>
+                    <div class="north-luna-book-editor-title">${lunaT('编辑封面')}</div>
+                    <button type="button" class="north-luna-book-editor-reset">${lunaT('重置')}</button>
+                </div>
+                <div class="north-luna-book-editor-preview" id="bookEditorPreview"></div>
+                <div class="north-luna-book-editor-field">
+                    <span class="north-luna-book-editor-label">${lunaT('书名')}</span>
+                    <input type="text" class="north-luna-book-editor-input" id="bookEditorTitle" maxlength="24" value="${lunaBookEsc(draft.title)}" placeholder="${lunaT('给这本书起个名字')}">
+                    <span class="north-luna-book-editor-count" id="bookEditorCount">${draft.title.length}/24</span>
+                </div>
+                <div class="north-luna-book-editor-tabs">
+                    <button type="button" class="north-luna-book-editor-tab active" data-tab="cover">${lunaT('封面')}</button>
+                    <button type="button" class="north-luna-book-editor-tab" data-tab="text">${lunaT('文字')}</button>
+                </div>
+                <div class="north-luna-book-editor-body">
+                    <div class="north-luna-book-editor-pane" data-pane="cover">
+                        <div class="north-luna-book-editor-subhead">
+                            <span>${lunaT('选择封面')}</span>
+                            <button type="button" class="north-luna-book-editor-pick" id="bookEditorPickImage">${lunaT('从相册选择')}</button>
+                        </div>
+                        <div class="north-luna-book-cover-grid" id="bookCoverGrid">
+                            ${BOOK_COVER_PRESETS.map(p => `<button type="button" class="north-luna-book-cover-opt" data-preset="${p.id}" title="${lunaT(p.name)}">
+                                <span class="north-luna-book-cover-opt-grad"></span>
+                                <span class="north-luna-book-cover-opt-check">✓</span>
+                            </button>`).join('')}
+                            ${draft.cover.type === 'image' && draft.cover.value ? `<button type="button" class="north-luna-book-cover-opt is-photo active" data-preset="__photo__">
+                                <img src="${lunaBookEsc(_resolveMediaUrl(draft.cover.value))}" alt="">
+                                <span class="north-luna-book-cover-opt-check">✓</span>
+                            </button>` : ''}
+                        </div>
+                    </div>
+                    <div class="north-luna-book-editor-pane" data-pane="text" style="display:none;">
+                        <div class="north-luna-book-editor-group">
+                            <div class="north-luna-book-editor-group-title">${lunaT('字号')}</div>
+                            <div class="north-luna-book-editor-segment" data-seg="fontScale">
+                                <button type="button" data-value="s">${lunaT('小')}</button>
+                                <button type="button" data-value="m" class="active">${lunaT('中')}</button>
+                                <button type="button" data-value="l">${lunaT('大')}</button>
+                            </div>
+                        </div>
+                        <div class="north-luna-book-editor-group">
+                            <div class="north-luna-book-editor-group-title">${lunaT('颜色')}</div>
+                            <div class="north-luna-book-editor-segment" data-seg="tone">
+                                <button type="button" data-value="light">${lunaT('浅')}</button>
+                                <button type="button" data-value="dark">${lunaT('深')}</button>
+                                <button type="button" data-value="brown">${lunaT('棕')}</button>
+                            </div>
+                        </div>
+                        <div class="north-luna-book-editor-group">
+                            <div class="north-luna-book-editor-group-title">${lunaT('位置')}</div>
+                            <div class="north-luna-book-editor-segment" data-seg="pos">
+                                <button type="button" data-value="top">${lunaT('左上')}</button>
+                                <button type="button" data-value="center" class="active">${lunaT('居中')}</button>
+                                <button type="button" data-value="bottom">${lunaT('左下')}</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <button type="button" class="north-luna-book-editor-save">${lunaT('保存封面')}</button>
+            </div>`;
+        document.body.appendChild(overlay);
+
+        const preview = overlay.querySelector('#bookEditorPreview');
+        const titleInput = overlay.querySelector('#bookEditorTitle');
+        const countEl = overlay.querySelector('#bookEditorCount');
+        const grid = overlay.querySelector('#bookCoverGrid');
+        const renderPreview = () => {
+            const fakeBook = { id: book.id, title: draft.title || book.title, cover: draft.cover };
+            preview.innerHTML = lunaBookCoverHtml(plugin, fakeBook, notes, { small: true });
+            preview.querySelectorAll('.north-luna-book-cover').forEach(el => el.classList.add('is-editor'));
+        };
+        const syncSegments = () => {
+            overlay.querySelectorAll('[data-seg]').forEach(seg => {
+                const key = seg.dataset.seg;
+                seg.querySelectorAll('button').forEach(b => {
+                    b.classList.toggle('active', String(draft.cover[key] || '') === b.dataset.value);
+                });
+            });
+            grid.querySelectorAll('.north-luna-book-cover-opt').forEach(b => {
+                const presetId = b.dataset.preset;
+                const active = presetId === '__photo__'
+                    ? draft.cover.type === 'image'
+                    : (draft.cover.type !== 'image' && presetId === draft.cover.preset);
+                b.classList.toggle('active', active);
+            });
+        };
+        const close = () => {
+            overlay.remove();
+            document.removeEventListener('keydown', escHandler);
+        };
+        const escHandler = (e) => { if (e.key === 'Escape') close(); };
+        document.addEventListener('keydown', escHandler);
+
+        overlay.querySelector('.north-luna-book-editor-backdrop').addEventListener('click', close);
+        overlay.querySelector('.north-luna-book-editor-cancel').addEventListener('click', close);
+        overlay.querySelector('.north-luna-book-editor-reset').addEventListener('click', () => {
+            draft.title = book.type === 'year' ? String(book.year) : book.title;
+            draft.cover = { preset: lunaBookCoverPresetId(book), type: 'preset', value: '', fontScale: 'm', tone: 'light', pos: 'center' };
+            titleInput.value = draft.title;
+            countEl.textContent = `${draft.title.length}/24`;
+            renderPreview();
+            syncSegments();
+        });
+        titleInput.addEventListener('input', () => {
+            draft.title = titleInput.value;
+            countEl.textContent = `${draft.title.length}/24`;
+            renderPreview();
+        });
+        overlay.querySelectorAll('.north-luna-book-editor-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                overlay.querySelectorAll('.north-luna-book-editor-tab').forEach(t => t.classList.toggle('active', t === tab));
+                overlay.querySelectorAll('.north-luna-book-editor-pane').forEach(p => {
+                    p.style.display = p.dataset.pane === tab.dataset.tab ? '' : 'none';
+                });
+            });
+        });
+        grid.querySelectorAll('.north-luna-book-cover-opt[data-preset]').forEach(opt => {
+            opt.addEventListener('click', () => {
+                const presetId = opt.dataset.preset;
+                if (presetId === '__photo__') return;
+                draft.cover.type = 'preset';
+                draft.cover.value = '';
+                draft.cover.preset = presetId;
+                renderPreview();
+                syncSegments();
+            });
+        });
+        overlay.querySelectorAll('[data-seg] button').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const key = btn.parentElement.dataset.seg;
+                draft.cover[key] = btn.dataset.value;
+                renderPreview();
+                syncSegments();
+            });
+        });
+        const pickBtn = overlay.querySelector('#bookEditorPickImage');
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'image/*';
+        fileInput.style.display = 'none';
+        overlay.appendChild(fileInput);
+        pickBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            pickBtn.disabled = true;
+            pickBtn.textContent = lunaT('上传中…');
+            try {
+                const path = await plugin._uploadResource(file, { assetsDirPath: 'assets/' });
+                if (path) {
+                    draft.cover.type = 'image';
+                    draft.cover.value = path;
+                    if (!grid.querySelector('.north-luna-book-cover-opt.is-photo')) {
+                        const photoBtn = document.createElement('button');
+                        photoBtn.type = 'button';
+                        photoBtn.className = 'north-luna-book-cover-opt is-photo';
+                        photoBtn.dataset.preset = '__photo__';
+                        photoBtn.innerHTML = `<img src="${lunaBookEsc(_resolveMediaUrl(path))}" alt=""><span class="north-luna-book-cover-opt-check">✓</span>`;
+                        photoBtn.addEventListener('click', () => {
+                            draft.cover.type = 'image';
+                            renderPreview();
+                            syncSegments();
+                        });
+                        grid.appendChild(photoBtn);
+                    } else {
+                        const img = grid.querySelector('.north-luna-book-cover-opt.is-photo img');
+                        if (img) img.src = _resolveMediaUrl(path);
+                    }
+                    renderPreview();
+                    syncSegments();
+                }
+            } finally {
+                pickBtn.disabled = false;
+                pickBtn.textContent = lunaT('从相册选择');
+                fileInput.value = '';
+            }
+        });
+        overlay.querySelector('.north-luna-book-editor-save').addEventListener('click', () => {
+            const idx = store.books.findIndex(b => b && b.id === book.id);
+            const payload = {
+                id: book.id,
+                type: book.type,
+                year: book.year,
+                tags: book.tags || [],
+                keyword: book.keyword || '',
+                title: (draft.title || '').trim() || (book.type === 'year' ? String(book.year) : book.title),
+                cover: Object.assign({}, draft.cover),
+            reading: book.reading || existing.reading || null,
+                createdAt: existing.createdAt || (book.type === 'theme' ? Date.now() : null)
+            };
+            if (idx >= 0) store.books[idx] = Object.assign({}, store.books[idx], payload);
+            else store.books.push(payload);
+            plugin.saveData(BOOK_STORAGE, store).catch(() => {});
+            close();
+            const body = plugin._bookBodyEl();
+            if (body) plugin._rerenderBook(body);
+        });
+
+        renderPreview();
+        syncSegments();
+        setTimeout(() => titleInput.focus(), 50);
+    }
+
+    _openBookThemeEditor() {
+        const plugin = this;
+        const store = lunaBookStore(plugin);
+        const allTags = breezeCollectAllTags(lunaBookVisibleNotes(plugin)).slice(0, 40);
+        const overlay = document.createElement('div');
+        overlay.className = 'north-luna-book-editor-overlay';
+        overlay.innerHTML = `<div class="north-luna-book-editor-backdrop"></div>
+            <div class="north-luna-book-editor is-theme" role="dialog" aria-modal="true">
+                <div class="north-luna-book-editor-head">
+                    <button type="button" class="north-luna-book-editor-cancel">${lunaT('取消')}</button>
+                    <div class="north-luna-book-editor-title">${lunaT('新建主题册')}</div>
+                    <span style="width:36px"></span>
+                </div>
+                <div class="north-luna-book-theme-tip">${lunaT('主题册会按标签或关键词自动收集笔记，之后新写的也会自动进册。')}</div>
+                <div class="north-luna-book-editor-field">
+                    <span class="north-luna-book-editor-label">${lunaT('册名')}</span>
+                    <input type="text" class="north-luna-book-editor-input" id="bookThemeName" maxlength="24" placeholder="${lunaT('例如：旅途拾光')}">
+                    <span class="north-luna-book-editor-count">0/24</span>
+                </div>
+                <div class="north-luna-book-editor-field">
+                    <span class="north-luna-book-editor-label">${lunaT('标签')}</span>
+                    <input type="text" class="north-luna-book-editor-input" id="bookThemeTags" placeholder="${lunaT('多个标签用空格分隔')}">
+                </div>
+                ${allTags.length ? `<div class="north-luna-book-theme-tags">${allTags.map(t => `<button type="button" class="north-luna-book-theme-tag" data-tag="${lunaBookEsc(t.name)}">#${lunaBookEsc(t.name)}</button>`).join('')}</div>` : ''}
+                <div class="north-luna-book-editor-field">
+                    <span class="north-luna-book-editor-label">${lunaT('关键词')}</span>
+                    <input type="text" class="north-luna-book-editor-input" id="bookThemeKeyword" placeholder="${lunaT('可选，正文里包含这个词就收进来')}">
+                </div>
+                <div class="north-luna-book-theme-preview" id="bookThemePreview">${lunaT('填写册名后，这里会显示能收进多少篇')}</div>
+                <button type="button" class="north-luna-book-editor-save">${lunaT('创建主题册')}</button>
+            </div>`;
+        document.body.appendChild(overlay);
+
+        const nameInput = overlay.querySelector('#bookThemeName');
+        const tagsInput = overlay.querySelector('#bookThemeTags');
+        const kwInput = overlay.querySelector('#bookThemeKeyword');
+        const previewEl = overlay.querySelector('#bookThemePreview');
+        const nameCount = overlay.querySelector('.north-luna-book-editor-count');
+        const close = () => {
+            overlay.remove();
+            document.removeEventListener('keydown', escHandler);
+        };
+        const escHandler = (e) => { if (e.key === 'Escape') close(); };
+        document.addEventListener('keydown', escHandler);
+        overlay.querySelector('.north-luna-book-editor-backdrop').addEventListener('click', close);
+        overlay.querySelector('.north-luna-book-editor-cancel').addEventListener('click', close);
+
+        const readDraft = () => ({
+            title: nameInput.value.trim(),
+            tags: tagsInput.value.split(/[\s,，、]+/).map(s => s.replace(/^#/, '').trim()).filter(Boolean),
+            keyword: kwInput.value.trim()
+        });
+        const refreshPreview = () => {
+            const d = readDraft();
+            nameCount.textContent = `${nameInput.value.length}/24`;
+            if (!d.tags.length && !d.keyword) {
+                previewEl.textContent = lunaT('填写标签或关键词后，这里会显示能收进多少篇');
+                return;
+            }
+            const fake = { type: 'theme', tags: d.tags, keyword: d.keyword };
+            const count = lunaBookNotes(plugin, fake).length;
+            previewEl.textContent = count
+                ? lunaT('这个主题册会收进 {n} 篇笔记', { n: count })
+                : lunaT('暂时没有匹配的笔记，创建后新写的会自动进来');
+        };
+        [nameInput, tagsInput, kwInput].forEach(el => el.addEventListener('input', refreshPreview));
+        overlay.querySelectorAll('.north-luna-book-theme-tag').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const tag = btn.dataset.tag;
+                const cur = tagsInput.value.split(/[\s,，、]+/).filter(Boolean);
+                if (!cur.includes(tag)) tagsInput.value = (tagsInput.value.trim() ? tagsInput.value.trim() + ' ' : '') + tag;
+                refreshPreview();
+            });
+        });
+        overlay.querySelector('.north-luna-book-editor-save').addEventListener('click', () => {
+            const d = readDraft();
+            if (!d.title) {
+                if (typeof showMessage === 'function') showMessage(lunaT('先给这本册子起个名字吧'));
+                nameInput.focus();
+                return;
+            }
+            if (!d.tags.length && !d.keyword) {
+                if (typeof showMessage === 'function') showMessage(lunaT('至少填一个标签或关键词'));
+                tagsInput.focus();
+                return;
+            }
+            const id = 'theme-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+            store.books.push({
+                id,
+                type: 'theme',
+                title: d.title,
+                tags: d.tags,
+                keyword: d.keyword,
+                cover: { preset: BOOK_COVER_PRESETS[lunaBookHash(id) % BOOK_COVER_PRESETS.length].id, type: 'preset', value: '', fontScale: 'm', tone: 'light', pos: 'center' },
+                createdAt: Date.now()
+            });
+            plugin.saveData(BOOK_STORAGE, store).catch(() => {});
+            close();
+            const body = plugin._bookBodyEl();
+            if (body) plugin._rerenderBook(body);
+        });
+        setTimeout(() => nameInput.focus(), 50);
+    }
+
+    _bookBodyEl() {
+        if (this._bookActiveBody && document.body.contains(this._bookActiveBody)) return this._bookActiveBody;
+        const contexts = [this._siyuTab, this._lunaDockCtx];
+        for (const ctx of contexts) {
+            if (!ctx || !ctx.container) continue;
+            const view = SIDEBAR_VIEWS.find(v => v.id === ctx.activeViewId);
+            if (view && view.id === 'notes') {
+                const body = ctx.container.querySelector('.north-luna-main-body');
+                const host = body && body.querySelector('#breeze-book-host');
+                if (host) return host;
+            }
+        }
+        const host = document.querySelector('#breeze-book-host');
+        return host && !host.hidden ? host : null;
+    }
+
     _renderTravelCanvas(body) {
         const plugin = this;
         const esc = (s) => plugin._esc(s == null ? '' : String(s));
@@ -20574,6 +21876,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
     _renderMainDirect(ctx) {
         const body = ctx.container.querySelector('.north-luna-main-body');
         if (!body) return;
+        body.classList.remove('north-luna-book-body', 'is-book-detail-mode');
         const plugin = this;
         const view = SIDEBAR_VIEWS.find(v => v.id === ctx.activeViewId) || SIDEBAR_VIEWS[0];
         body._currentViewId = view.id;
@@ -20634,6 +21937,26 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             if (isBreeze) {
                 /* 渲染清风笔记列表（卡片/瀑布流 + 热力图 + 统计 + 标签） */
                 const list = body.querySelector('#breeze-notes-list');
+                /* 时光册子视图：渲染到独立宿主，隐藏输入区与列表 */
+                const bookHost = body.querySelector('#breeze-book-host');
+                if (bookHost && (ctx._mobileBreezeSubView || 'all') === 'books') {
+                    const inputArea = body.querySelector('.north-breeze-input-area');
+                    bookHost.hidden = false;
+                    if (list) list.hidden = true;
+                    if (inputArea) inputArea.style.display = 'none';
+                    this._renderBookView(bookHost, {
+                        embedded: true,
+                        onExit: () => {
+                            this._detachBookKeyHandlers();
+                            ctx._mobileBreezeSubView = 'all';
+                            body.querySelectorAll('.north-breeze-menu-item').forEach(mi => {
+                                mi.classList.toggle('active', mi.dataset.breezeSubview === 'all');
+                            });
+                            ctx.renderMain();
+                        }
+                    });
+                    return;
+                }
                 const allNotes = plugin.data[RECORDS_STORAGE].breezeNotes || [];
                 const visibleNotes = allNotes.filter(n => !n.archived); // 归档笔记默认隐藏
                 /* 渲染热力图格子（与列表同口径：已归档不计入，保证点日期筛选一定有结果） */
@@ -21218,6 +22541,12 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                             plugin._siyuTab.breezeSubView = sv;
                             plugin._siyuTab.breezePage = 1;
                             plugin._siyuTab._breezeReviewStarted = false;
+                        }
+                        /* 进入 / 离开时光册：重置书册层级，保证总是先看到书架 */
+                        if (sv === 'books') {
+                            plugin._resetBookState();
+                        } else {
+                            plugin._detachBookKeyHandlers();
                         }
                         ctx._mobileBreezeSubView = sv;
                         ctx._mobileBreezePage = 1;
@@ -22054,6 +23383,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
     onunload() {
         try { this._cleanupQuickNote(); } catch (e) { /* noop */ }
         try { this._stopMcpInboxWatcher(); } catch (e) { /* noop */ }
+        this._detachBookKeyHandlers();
         breezeUninstallLinkTitleObserver();
         breezeUninstallCodeHighlightObserver();
         this.unhookMobileGoBack();
@@ -22941,6 +24271,8 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                     activeViewId = (firstVisible && firstVisible.id) || 'notes';
                 } else {
                     activeViewId = (plugin.data[SETTINGS_STORAGE] || {}).activeView || 'notes';
+                    /* 旧版本可能把已并入清风的「书册」存成当前视图，启动时回退到清风 */
+                    if (!SIDEBAR_VIEWS.some(v => v.id === activeViewId)) activeViewId = 'notes';
                 }
                 const ctx = {
                     container: body,

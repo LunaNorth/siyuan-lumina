@@ -8788,6 +8788,18 @@
 .north-breeze-notes-list::-webkit-scrollbar {
     display: none;
 }
+.north-breeze-notes-list[hidden] { display: none; }
+
+/* 清风内嵌的时光册宿主 */
+.north-breeze-book-host {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+}
+.north-breeze-book-host::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.north-breeze-book-host[hidden] { display: none; }
 
 /* 滚动阻尼容器：用 CSS transition 替代 JS 动画，更省资源 */
 .north-breeze-scroll-box {
@@ -16305,4 +16317,1185 @@ a.north-breeze-link[data-lumina-title-state="pending"] {
     .north-luna-quicknote-editor {
         min-height: 150px;
     }
+}
+
+/* ============================================================
+ * 书册视图（书架 / 目录 / 阅读 / 封面编辑）
+ * ============================================================ */
+.north-luna-book-body {
+    padding: 0 !important;
+    background: var(--b3-theme-background);
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.north-luna-book-body::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+}
+/* 时光册所有滚动容器统一隐藏滚动条（仍可正常滚轮/触控滚动） */
+.north-luna-books,
+.north-luna-book-detail,
+.north-luna-book-reader,
+.north-luna-breeze-dock-root {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.north-luna-books::-webkit-scrollbar,
+.north-luna-book-detail::-webkit-scrollbar,
+.north-luna-book-reader::-webkit-scrollbar,
+.north-luna-breeze-dock-root::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+}
+/* 书册作用域变量：让按钮/正文/分隔线跟随思源主题，而不是散落的硬编码色值 */
+.north-luna-books,
+.north-luna-book-detail,
+.north-luna-book-reader {
+    --book-ink: var(--b3-theme-on-background);
+    --book-muted: var(--b3-theme-on-surface-light);
+    --book-line: color-mix(in srgb, var(--b3-border-color) 55%, transparent);
+    --book-card: color-mix(in srgb, var(--b3-theme-surface) 55%, var(--b3-theme-background));
+}
+.north-luna-books {
+    min-height: 100%;
+    padding: 24px 30px 56px;
+    box-sizing: border-box;
+    color: var(--book-ink);
+    background-color: var(--b3-theme-background);
+}
+
+/* ---------- 书册：嵌入清风视图（单栏书架） ---------- */
+.north-luna-book-body.is-book-embedded {
+    display: block;
+    /* 这个宿主（#breeze-book-host）本身就是滚动容器，sticky 头卡相对它吸顶 */
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
+/* 详情页：标题栏与封面信息卡吸顶，目录随页面滚动 */
+.north-luna-book-body.is-book-embedded > .north-luna-book-detail {
+    min-height: 320px;
+}
+/* 详情页：桌面端外层宿主不滚动，标题栏 + 封面卡固定，只有目录列表滚动 */
+@media (min-width: 769px) {
+    .north-luna-book-body.is-book-detail-mode {
+        overflow-y: hidden !important;
+    }
+    .north-luna-book-body.is-book-detail-mode > .north-luna-book-detail {
+        height: 100%;
+        min-height: 0;
+    }
+}
+.north-luna-books.is-embedded {
+    min-height: 100%;
+    padding: 0 0 40px;
+    background: transparent;
+}
+.north-luna-books-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 30px;
+    box-sizing: border-box;
+    background: color-mix(in srgb, var(--b3-theme-background) 92%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--book-line);
+}
+.north-luna-books-topbar-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--book-muted);
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-books-topbar-back:hover {
+    border-color: var(--book-line);
+    background: color-mix(in srgb, var(--b3-theme-on-surface) 6%, transparent);
+    color: var(--book-ink);
+}
+.north-luna-books-topbar-back svg { width: 16px; height: 16px; }
+.north-luna-books-topbar-title {
+    flex: 1;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .1em;
+    color: var(--book-ink);
+}
+.north-luna-books.is-embedded .north-luna-books-main { padding: 22px 30px 0; }
+.north-luna-books.is-embedded .north-luna-books-section:last-child { margin-bottom: 0; }
+.north-luna-books-main { min-width: 0; }
+
+.north-luna-books-section { margin-bottom: 34px; }
+.north-luna-books-section-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.north-luna-books-section-icon {
+    display: inline-flex;
+    color: var(--book-muted);
+}
+.north-luna-books-section-icon svg { width: 15px; height: 15px; }
+.north-luna-books-section-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: .04em;
+}
+.north-luna-books-section-hint {
+    margin-left: 4px;
+    font-size: 11.5px;
+    color: var(--book-muted);
+    opacity: .8;
+}
+.north-luna-books-shelf {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 22px 20px;
+}
+.north-luna-book-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+}
+.north-luna-book-card-cover {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    border-radius: 4px 9px 9px 4px;
+    overflow: hidden;
+    transition: transform .22s cubic-bezier(.32,.72,0,1);
+    box-shadow: none;
+}
+.north-luna-book-card:hover .north-luna-book-card-cover {
+    transform: translateY(-2px);
+    box-shadow: none;
+}
+.north-luna-book-card-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--book-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.north-luna-book-card-count {
+    font-size: 10.5px;
+    color: var(--book-muted);
+    opacity: .85;
+}
+.north-luna-book-card-progress {
+    height: 3px;
+    margin-top: -2px;
+    border-radius: 99px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--b3-theme-on-surface) 10%, transparent);
+}
+.north-luna-book-card-progress i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--b3-theme-primary) 62%, transparent);
+}
+.north-luna-book-cover {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: inherit;
+    background: #d9cbb8;
+}
+.north-luna-book-cover-img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.north-luna-book-cover-grad {
+    position: absolute; inset: 0;
+    background: linear-gradient(160deg, #f7d9b8 0%, #e8b48c 48%, #c98f7a 100%);
+}
+.north-luna-book-cover[data-preset="sunrise"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #ffe2c2 0%, #f5b183 45%, #cf7d63 100%);
+}
+.north-luna-book-cover[data-preset="meadow"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #dff0cd 0%, #9fcb9a 46%, #5f8f72 100%);
+}
+.north-luna-book-cover[data-preset="ocean"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #d5eefc 0%, #8cc7e8 46%, #4a7ea8 100%);
+}
+.north-luna-book-cover[data-preset="dusk"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #ecd6f2 0%, #b48cc4 46%, #6b5688 100%);
+}
+.north-luna-book-cover[data-preset="lilac"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #efe6fb 0%, #c4b2e6 46%, #8b78b8 100%);
+}
+.north-luna-book-cover[data-preset="peach"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #ffe6e2 0%, #f6b6ae 46%, #d9807c 100%);
+}
+.north-luna-book-cover[data-preset="mint"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #e2f7ef 0%, #a5dcc8 46%, #63a893 100%);
+}
+.north-luna-book-cover[data-preset="sand"] .north-luna-book-cover-grad {
+    background: linear-gradient(160deg, #f4e6cd 0%, #dcc29a 46%, #a98d66 100%);
+}
+.north-luna-book-cover-veil {
+    position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(0,0,0,.34) 0%, rgba(0,0,0,.05) 42%, rgba(0,0,0,0) 70%);
+    opacity: 0;
+}
+.north-luna-book-cover.has-image .north-luna-book-cover-veil { opacity: 1; }
+.north-luna-book-cover-spine {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 7%;
+    background: linear-gradient(90deg, rgba(0,0,0,.22) 0%, rgba(0,0,0,.06) 55%, rgba(255,255,255,.14) 100%);
+    pointer-events: none;
+}
+.north-luna-book-cover-caption {
+    position: absolute;
+    left: 9%; right: 9%;
+    font-family: Georgia, 'Songti SC', 'Noto Serif SC', serif;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: .02em;
+    color: #fff8ee;
+    text-shadow: 0 1px 6px rgba(0,0,0,.4);
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.north-luna-book-cover-caption.pos-center { top: 50%; transform: translateY(-50%); text-align: center; }
+.north-luna-book-cover-caption.pos-top { top: 10%; text-align: left; }
+.north-luna-book-cover-caption.pos-bottom { bottom: 11%; text-align: left; }
+.north-luna-book-cover-caption.size-s { font-size: 13px; }
+.north-luna-book-cover-caption.size-m { font-size: 17px; }
+.north-luna-book-cover-caption.size-l { font-size: 21px; }
+.north-luna-book-cover-caption.tone-light { color: #fff8ee; }
+.north-luna-book-cover-caption.tone-dark { color: #2f2a26; text-shadow: 0 1px 4px rgba(255,255,255,.45); }
+.north-luna-book-cover-caption.tone-brown { color: #7a4b2a; text-shadow: 0 1px 4px rgba(255,255,255,.5); }
+.north-luna-book-cover.is-small .north-luna-book-cover-caption.size-m { font-size: 14px; }
+.north-luna-book-cover.is-small .north-luna-book-cover-caption.size-l { font-size: 16px; }
+.north-luna-book-cover.is-small .north-luna-book-cover-caption.size-s { font-size: 11px; }
+.north-luna-book-empty {
+    grid-column: 1 / -1;
+    padding: 34px 20px;
+    border: 1px dashed var(--book-line);
+    border-radius: 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--book-muted);
+    line-height: 1.9;
+}
+.north-luna-book-empty span { font-size: 11.5px; opacity: .8; }
+.north-luna-book-card.is-add .north-luna-book-add-cover {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    border: 1px dashed var(--book-line);
+    border-radius: 4px 9px 9px 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--book-muted);
+    transition: all .18s ease;
+}
+.north-luna-book-add-cover svg { width: 26px; height: 26px; }
+.north-luna-book-card.is-add:hover .north-luna-book-add-cover {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+/* ---------- 书册：详情页 ---------- */
+.north-luna-book-detail {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 0;
+    box-sizing: border-box;
+    color: var(--b3-theme-on-background);
+    background-color: var(--b3-theme-background);
+    /* 头部区域固定、目录独立滚动：用纵向 flex 明确分区，
+       比 sticky 更稳，不依赖外层到底由谁滚动 */
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.north-luna-book-detail-sticky {
+    flex: 0 0 auto;
+    padding: 22px 30px 14px;
+    background-color: var(--b3-theme-background);
+}
+.north-luna-book-detail-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+}
+.north-luna-book-detail-title {
+    flex: 1;
+    text-align: center;
+    font-size: 15.5px;
+    font-weight: 600;
+    letter-spacing: .05em;
+}
+.north-luna-book-detail-actions { display: flex; gap: 6px; }
+.north-luna-book-icon-btn {
+    width: 34px; height: 34px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 45%, transparent);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+    transition: all .16s ease;
+    flex: 0 0 auto;
+}
+.north-luna-book-icon-btn svg { width: 16px; height: 16px; }
+.north-luna-book-icon-btn:hover { background: var(--b3-list-hover); }
+.north-luna-book-icon-btn.is-danger:hover { color: #d9534f; border-color: #d9534f; }
+.north-luna-book-detail-cover {
+    width: 104px;
+    flex: 0 0 104px;
+    aspect-ratio: 3 / 4;
+    border-radius: 4px 8px 8px 4px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08);
+}
+
+/* 详情页：封面信息卡 + 通栏目录（单栏） */
+.north-luna-book-hero {
+    display: flex;
+    gap: 18px;
+    align-items: flex-start;
+    padding: 16px 18px;
+    box-sizing: border-box;
+    /* 与清风笔记卡片保持一致：8px 圆角 / surface 30% 背景 / 70% 边框 */
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 70%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--b3-theme-surface) 30%, transparent);
+}
+.north-luna-book-hero-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.north-luna-book-hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.north-luna-book-hero-actions .north-luna-book-primary {
+    width: auto;
+    min-width: 132px;
+    height: 38px;
+    padding: 0 22px;
+    border-radius: 10px;
+    font-size: 13px;
+}
+.north-luna-book-hero-actions .north-luna-book-secondary {
+    width: auto;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 9px;
+}
+.north-luna-book-detail-meta {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 22px;
+}
+.north-luna-book-detail-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--b3-theme-on-surface);
+}
+.north-luna-book-detail-meta-row b { font-weight: 600; color: var(--b3-theme-on-background); }
+.north-luna-book-detail-meta-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    opacity: .8;
+}
+.north-luna-book-detail-meta-icon svg { width: 14px; height: 14px; }
+.north-luna-book-detail-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.north-luna-book-detail-tags span {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent);
+    color: var(--b3-theme-primary);
+}
+.north-luna-book-toc {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0 30px 30px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    max-height: none;
+    overflow: hidden;
+    /* 与清风笔记卡片保持一致：8px 圆角 / surface 30% 背景 / 70% 边框 */
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 70%, transparent);
+    border-radius: 8px;
+    padding: 16px 20px 12px;
+    background: color-mix(in srgb, var(--b3-theme-surface) 30%, transparent);
+}
+.north-luna-book-toc-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 35%, transparent);
+    margin-bottom: 8px;
+}
+.north-luna-book-toc-head-title { font-size: 14px; font-weight: 600; letter-spacing: .08em; }
+.north-luna-book-toc-head-count { font-size: 11.5px; color: var(--b3-theme-on-surface-light); }
+.north-luna-book-toc-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 6px;
+    scrollbar-width: none;
+}
+.north-luna-book-toc-list::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.north-luna-book-toc-month { margin-bottom: 10px; }
+.north-luna-book-toc-month-head {
+    width: 100%;
+    box-sizing: border-box;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background .15s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    justify-content: space-between;
+    padding: 6px 6px 6px 2px;
+}
+.north-luna-book-toc-month-head:hover { background: var(--b3-list-hover); }
+.north-luna-book-toc-month-arrow {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--b3-theme-on-surface-light);
+    transition: transform .18s ease;
+}
+.north-luna-book-toc-month-arrow svg { width: 12px; height: 12px; }
+.north-luna-book-toc-month.is-collapsed .north-luna-book-toc-month-arrow { transform: rotate(-90deg); }
+.north-luna-book-toc-month-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    letter-spacing: .06em;
+}
+.north-luna-book-toc-month-count { flex: 0 0 auto; font-size: 11px; color: var(--b3-theme-on-surface-light); opacity: .75; }
+.north-luna-book-toc-month-body {
+    overflow: hidden;
+    max-height: none;
+    transition: max-height .2s ease, opacity .16s ease;
+    opacity: 1;
+    /* 参照语雀目录：子项相对月份标题缩进，并用一条淡引导线体现层级 */
+    padding-left: 14px;
+}
+.north-luna-book-toc-month-inner {
+    overflow: hidden;
+    margin-left: 6px;
+    padding-left: 12px;
+    border-left: 1px solid color-mix(in srgb, var(--b3-border-color) 40%, transparent);
+}
+.north-luna-book-toc-month.is-collapsed .north-luna-book-toc-month-body {
+    max-height: 0;
+    opacity: 0;
+}
+.north-luna-book-toc-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 6px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background .15s ease;
+}
+.north-luna-book-toc-row:hover { background: var(--b3-list-hover); }
+.north-luna-book-toc-date {
+    flex: 0 0 62px;
+    font-size: 11.5px;
+    color: var(--b3-theme-on-surface-light);
+    font-variant-numeric: tabular-nums;
+}
+.north-luna-book-toc-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.north-luna-book-toc-empty {
+    padding: 26px 8px 30px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.9;
+}
+.north-luna-book-toc-empty span { font-size: 11.5px; opacity: .8; }
+.north-luna-book-primary {
+    width: 100%;
+    height: 44px;
+    border: none;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent);
+    color: var(--b3-theme-primary);
+    font: inherit;
+    font-size: 14px;
+    letter-spacing: .12em;
+    cursor: pointer;
+    transition: all .18s ease;
+}
+.north-luna-book-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--b3-theme-primary) 22%, transparent);
+}
+.north-luna-book-primary:disabled { opacity: .5; cursor: default; }
+.north-luna-book-secondary {
+    width: 100%;
+    height: 36px;
+    border: 1px solid var(--book-line);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--book-muted);
+    font: inherit;
+    font-size: 12px;
+    letter-spacing: .08em;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-secondary:hover {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+.north-luna-book-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.north-luna-book-progress-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--book-muted);
+}
+.north-luna-book-progress-head b {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--book-ink);
+    font-variant-numeric: tabular-nums;
+}
+.north-luna-book-progress-bar {
+    height: 4px;
+    border-radius: 99px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--b3-theme-on-surface) 12%, transparent);
+}
+.north-luna-book-progress-bar i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #d9b46f, var(--b3-theme-primary));
+    transition: width .25s ease;
+}
+/* ---------- 书册：阅读页 ---------- */
+.north-luna-book-reader {
+    --book-paper: var(--b3-theme-background);
+    --book-ink: var(--b3-theme-on-background);
+    --book-muted: var(--b3-theme-on-surface-light);
+    --book-accent: var(--b3-theme-primary);
+    min-height: 100%;
+    padding: 18px 22px 30px;
+    box-sizing: border-box;
+    background-color: var(--b3-theme-background);
+}
+.north-luna-book-reader-top {
+    max-width: 760px;
+    margin: 0 auto 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.north-luna-book-reader-top-title {
+    flex: 1;
+    text-align: center;
+    font-size: 13.5px;
+    color: var(--b3-theme-on-surface-light);
+    letter-spacing: .1em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.north-luna-book-icon-btn.is-active {
+    color: var(--b3-theme-primary);
+    border-color: color-mix(in srgb, var(--b3-theme-primary) 55%, transparent);
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+}
+.north-luna-book-style-panel {
+    max-width: 760px;
+    margin: 0 auto 12px;
+    padding: 14px 16px;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 45%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--b3-theme-surface) 55%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+}
+.north-luna-book-style-panel[hidden] { display: none; }
+.north-luna-book-style-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.north-luna-book-style-label {
+    flex: 0 0 34px;
+    font-size: 11.5px;
+    letter-spacing: .12em;
+    color: var(--b3-theme-on-surface-light);
+}
+.north-luna-book-style-chips {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.north-luna-book-style-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 27px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 50%, transparent);
+    border-radius: 99px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-style-chip:hover:not(:disabled) {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+.north-luna-book-style-chip.active {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+}
+.north-luna-book-style-chip:disabled { opacity: .35; cursor: default; }
+.north-luna-book-style-size {
+    min-width: 24px;
+    text-align: center;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--b3-theme-on-surface-light);
+}
+.north-luna-book-page {
+    position: relative;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 34px 38px 24px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 6px;
+    background-color: var(--book-paper);
+    color: var(--book-ink);
+    box-shadow: none;
+    outline: none;
+    overflow: hidden;
+}
+.north-luna-book-page-content:empty { display: none; }
+.north-luna-book-reader .north-luna-book-page {
+    background-color: transparent;
+    border: 0;
+    box-shadow: none;
+}
+.north-luna-book-page-head {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    margin-bottom: 24px;
+}
+.north-luna-book-page-day { display: flex; align-items: baseline; gap: 12px; }
+.north-luna-book-page-day-num {
+    font-family: Georgia, 'Songti SC', 'Noto Serif SC', serif;
+    font-size: 46px;
+    line-height: .9;
+    font-weight: 500;
+    color: var(--book-ink);
+    letter-spacing: -.02em;
+}
+.north-luna-book-page-day-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 10.5px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--book-muted);
+}
+.north-luna-book-page-week { letter-spacing: .1em; }
+.north-luna-book-page-content {
+    position: relative;
+    z-index: 1;
+    font-size: var(--book-font-size, 16px);
+    line-height: 2.05;
+    letter-spacing: .02em;
+    word-break: break-word;
+}
+.north-luna-book-page-title {
+    position: relative;
+    z-index: 1;
+    margin: -8px 0 16px;
+    font-family: Georgia, 'Songti SC', 'Noto Serif SC', serif;
+    font-size: calc(var(--book-font-size, 16px) * 1.18);
+    font-weight: 600;
+    line-height: 1.6;
+    color: var(--book-ink);
+}
+.north-luna-book-page-content .north-breeze-note-text { white-space: pre-wrap; }
+.north-luna-book-page-content .north-breeze-image-grid { margin-top: 18px; }
+.north-luna-book-page-content img,
+.north-luna-book-page-content video {
+    border-radius: 5px;
+    box-shadow: none;
+}
+.north-luna-book-page-content a { color: var(--book-accent); }
+.north-luna-book-page-content blockquote {
+    margin: 12px 0;
+    padding-left: 12px;
+    border-left: 2px solid color-mix(in srgb, var(--book-accent) 55%, transparent);
+    color: var(--book-muted);
+}
+.north-luna-book-page-footer {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    margin-top: 28px;
+    padding-top: 12px;
+    color: var(--book-muted);
+}
+.north-luna-book-page-art { width: 96px; height: 34px; opacity: .55; }
+.north-luna-book-page-art svg { width: 100%; height: 100%; }
+.north-luna-book-page-num { font-size: 10.5px; letter-spacing: .14em; opacity: .8; }
+.north-luna-book-reader-nav {
+    max-width: 760px;
+    margin: 16px auto 0;
+    display: flex;
+    gap: 10px;
+}
+.north-luna-book-turn {
+    flex: 1;
+    height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 50%, transparent);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    font-size: 12.5px;
+    letter-spacing: .1em;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-turn svg { width: 15px; height: 15px; }
+.north-luna-book-turn:hover:not(:disabled) { background: var(--b3-list-hover); }
+.north-luna-book-turn:disabled { opacity: .38; cursor: default; }
+/* ---------- 书册：封面 / 主题册编辑器 ---------- */
+.north-luna-book-editor-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100002;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    box-sizing: border-box;
+}
+.north-luna-book-editor-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,.42);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+.north-luna-book-editor {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    max-height: calc(100vh - 40px);
+    display: flex;
+    flex-direction: column;
+    border-radius: 18px;
+    background: var(--b3-theme-background);
+    box-shadow: 0 20px 60px rgba(0,0,0,.28);
+    overflow: hidden;
+    animation: north-luna-book-editor-in .22s cubic-bezier(.32,.72,0,1);
+}
+@keyframes north-luna-book-editor-in {
+    from { transform: translateY(14px) scale(.98); opacity: 0; }
+    to { transform: none; opacity: 1; }
+}
+.north-luna-book-editor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px 8px;
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-title { font-size: 14px; font-weight: 600; letter-spacing: .06em; }
+.north-luna-book-editor-cancel,
+.north-luna-book-editor-reset {
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    padding: 4px 2px;
+}
+.north-luna-book-editor-cancel:hover,
+.north-luna-book-editor-reset:hover { color: var(--b3-theme-primary); }
+.north-luna-book-editor-preview {
+    width: 118px;
+    aspect-ratio: 3 / 4;
+    margin: 4px auto 14px;
+    border-radius: 4px 9px 9px 4px;
+    overflow: hidden;
+    box-shadow: 0 8px 20px rgba(0,0,0,.18);
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 16px 10px;
+    padding: 0 12px;
+    height: 42px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--b3-theme-surface) 60%, transparent);
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 35%, transparent);
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-label {
+    font-size: 12.5px;
+    color: var(--b3-theme-on-surface-light);
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    font: inherit;
+    font-size: 13.5px;
+}
+.north-luna-book-editor-count {
+    font-size: 10.5px;
+    color: var(--b3-theme-on-surface-light);
+    opacity: .7;
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-tabs {
+    display: flex;
+    margin: 4px 16px 12px;
+    padding: 3px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--b3-theme-surface) 70%, transparent);
+    flex: 0 0 auto;
+}
+.north-luna-book-editor-tab {
+    flex: 1;
+    height: 30px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-editor-tab.active {
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    box-shadow: 0 1px 4px rgba(0,0,0,.10);
+}
+.north-luna-book-editor-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 16px 6px;
+}
+.north-luna-book-editor-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    margin-bottom: 10px;
+}
+.north-luna-book-editor-pick {
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.north-luna-book-cover-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 9px;
+    padding-bottom: 8px;
+}
+.north-luna-book-cover-opt {
+    position: relative;
+    aspect-ratio: 3 / 4;
+    border: 2px solid transparent;
+    border-radius: 4px 7px 7px 4px;
+    padding: 0;
+    overflow: hidden;
+    cursor: pointer;
+    background: transparent;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12);
+}
+.north-luna-book-cover-opt img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.north-luna-book-cover-opt-grad { position: absolute; inset: 0; background: linear-gradient(160deg, #f7d9b8, #c98f7a); }
+.north-luna-book-cover-opt[data-preset="sunrise"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #ffe2c2, #cf7d63); }
+.north-luna-book-cover-opt[data-preset="meadow"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #dff0cd, #5f8f72); }
+.north-luna-book-cover-opt[data-preset="ocean"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #d5eefc, #4a7ea8); }
+.north-luna-book-cover-opt[data-preset="dusk"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #ecd6f2, #6b5688); }
+.north-luna-book-cover-opt[data-preset="lilac"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #efe6fb, #8b78b8); }
+.north-luna-book-cover-opt[data-preset="peach"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #ffe6e2, #d9807c); }
+.north-luna-book-cover-opt[data-preset="mint"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #e2f7ef, #63a893); }
+.north-luna-book-cover-opt[data-preset="sand"] .north-luna-book-cover-opt-grad { background: linear-gradient(160deg, #f4e6cd, #a98d66); }
+.north-luna-book-cover-opt.active {
+    border-color: var(--b3-theme-on-background);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--b3-theme-background) 85%, transparent), 0 3px 10px rgba(0,0,0,.18);
+}
+.north-luna-book-cover-opt-check {
+    position: absolute;
+    right: 4px; bottom: 4px;
+    width: 17px; height: 17px;
+    border-radius: 50%;
+    background: var(--b3-theme-on-background);
+    color: var(--b3-theme-background);
+    font-size: 10px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+}
+.north-luna-book-cover-opt.active .north-luna-book-cover-opt-check { display: flex; }
+.north-luna-book-editor-group { margin-bottom: 16px; }
+.north-luna-book-editor-group-title {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    margin-bottom: 8px;
+}
+.north-luna-book-editor-segment {
+    display: flex;
+    gap: 6px;
+}
+.north-luna-book-editor-segment button {
+    flex: 1;
+    height: 32px;
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 40%, transparent);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-editor-segment button.active {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+}
+.north-luna-book-editor-save {
+    margin: 12px 16px 16px;
+    height: 44px;
+    border: none;
+    border-radius: 12px;
+    background: var(--b3-theme-on-background);
+    color: var(--b3-theme-background);
+    font: inherit;
+    font-size: 13.5px;
+    letter-spacing: .1em;
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: opacity .16s ease;
+}
+.north-luna-book-editor-save:hover { opacity: .88; }
+.north-luna-book-theme-tip {
+    margin: 0 16px 12px;
+    font-size: 11.5px;
+    line-height: 1.8;
+    color: var(--b3-theme-on-surface-light);
+}
+.north-luna-book-theme-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 16px 12px;
+    max-height: 88px;
+    overflow-y: auto;
+}
+.north-luna-book-theme-tag {
+    border: 1px solid color-mix(in srgb, var(--b3-border-color) 40%, transparent);
+    border-radius: 99px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    font-size: 11.5px;
+    padding: 3px 10px;
+    cursor: pointer;
+    transition: all .16s ease;
+}
+.north-luna-book-theme-tag:hover {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+.north-luna-book-theme-preview {
+    margin: 2px 16px 4px;
+    font-size: 11.5px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+/* ---------- 书册：响应式 ---------- */
+@media (max-width: 1100px) {
+    .north-luna-book-toc-list { max-height: none; }
+}
+@media (max-width: 768px) {
+    .north-luna-books { padding: 18px 16px 40px; }
+    .north-luna-books.is-embedded { padding: 0 0 32px; }
+    .north-luna-books-topbar { padding: 8px 16px; }
+    .north-luna-books.is-embedded .north-luna-books-main { padding: 16px 16px 0; }
+    .north-luna-books-shelf {
+        grid-template-columns: repeat(auto-fill, minmax(94px, 1fr));
+        gap: 16px 12px;
+    }
+    /* 窄屏下头卡变高（封面改为竖排），固定头部会挤占过多空间，改为随页滚动 */
+    .north-luna-book-detail {
+        display: block;
+        height: auto;
+        overflow: visible;
+        padding: 0 0 32px;
+    }
+    .north-luna-book-detail-sticky { padding: 14px 16px 12px; }
+    .north-luna-book-toc { display: block; height: auto; overflow: visible; margin: 0 16px 24px; }
+    .north-luna-book-toc-list { overflow: visible; }
+    .north-luna-book-toc-month-body { padding-left: 10px; }
+    .north-luna-book-toc-month-inner { margin-left: 4px; padding-left: 9px; }
+    /* 与清风移动端笔记卡片一致：更小的 6px 圆角 */
+    .north-luna-book-hero,
+    .north-luna-book-toc { border-radius: 6px; }
+    .north-luna-book-hero {
+        flex-direction: column;
+        gap: 14px;
+        padding: 14px;
+    }
+    .north-luna-book-hero-actions {
+        flex-wrap: wrap;
+    }
+    .north-luna-book-hero-actions .north-luna-book-primary,
+    .north-luna-book-hero-actions .north-luna-book-secondary {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .north-luna-book-detail-cover { width: 88px; flex-basis: 88px; }
+    .north-luna-book-toc { padding: 14px 12px 4px; }
+    .north-luna-book-reader { padding: 10px 12px 24px; }
+    .north-luna-book-page {
+        padding: 26px 22px 18px;
+        border-radius: 4px;
+    }
+    .north-luna-book-page-day-num { font-size: 38px; }
+    .north-luna-book-page-content { line-height: 1.95; }
+    .north-luna-book-page-footer { margin-top: 18px; }
+    .north-luna-book-page-art { width: 78px; height: 28px; }
+    .north-luna-book-style-panel { padding: 12px 13px; }
+    .north-luna-book-style-row {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 7px;
+    }
+    .north-luna-book-style-label { flex: none; }
+    .north-luna-book-editor-overlay { padding: 0; align-items: flex-end; }
+    .north-luna-book-editor {
+        max-width: none;
+        max-height: 92vh;
+        border-radius: 18px 18px 0 0;
+    }
+    .north-luna-book-editor-preview { width: 100px; }
+    .north-luna-book-cover-grid { grid-template-columns: repeat(4, 1fr); }
+}
+@media (max-width: 420px) {
+    .north-luna-book-cover-grid { grid-template-columns: repeat(4, 1fr); gap: 7px; }
+    .north-luna-books-shelf { grid-template-columns: repeat(3, 1fr); }
 }

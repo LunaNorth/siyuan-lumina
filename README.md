@@ -73,6 +73,15 @@ Full guide (client setup, reading, writing, troubleshooting): **[docs/mcp.md](ht
 
 ## Changelog
 
+### v2.6.1
+- **New** — The Time Book table of contents is grouped by month and can be collapsed, with indented entries for clearer hierarchy.
+- **Improved** — On desktop the book header and cover card stay pinned; only the table of contents scrolls, without a visible scrollbar.
+- **Improved** — Book cards now match Breeze note cards in radius, background and border, with lighter shadows and theme-aware paper color.
+- **Fix** — Removed the duplicate tag row under each reader page.
+
+<details>
+<summary>Past updates</summary>
+
 ### v2.6.0
 - **Fix** — Images and videos uploaded on Android showed no thumbnail: videos were a black block and images were blank, both in the attachment bar and in note cards.
 - **Fix** — When a file can't be rendered (HEIC photos, some video codecs), the thumbnail now shows its file type instead of an empty box.
@@ -109,3 +118,5 @@ Full guide (client setup, reading, writing, troubleshooting): **[docs/mcp.md](ht
 - **New** — multilingual interface: follows SiYuan's UI language across settings, views, toolbars, dates and notifications.
 
 Older entries and the full history are in the [Chinese README](README.zh-CN.md).
+
+</details>
