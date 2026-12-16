@@ -73,6 +73,10 @@ Full guide (client setup, reading, writing, troubleshooting): **[docs/mcp.md](ht
 
 ## Changelog
 
+### v2.6.2
+- **Fix** — Some Chinese UI locales (Traditional Chinese, legacy `zh_CN`) turned English after updating.
+- **Fix** — Book settings showed a Chinese label in the English UI.
+
 ### v2.6.1
 - **New** — The Time Book table of contents is grouped by month and can be collapsed, with indented entries for clearer hierarchy.
 - **Improved** — On desktop the book header and cover card stay pinned; only the table of contents scrolls, without a visible scrollbar.

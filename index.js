@@ -38,10 +38,13 @@ let I18N_DICT = {};
 function setI18nDict(dict) {
     I18N_DICT = (dict && typeof dict === 'object') ? dict : {};
 }
+/* en.json 还没收录、但英文界面会直接露出来的词条，在此用内置英文兜底（中文界面仍用调用处的中文原文） */
+const LUNA_EN_EXTRA = { '书册设置': 'Book settings' };
 function lunaT(key, zhText, vars) {
     /* 允许 lunaT('共 {n} 条', { n: 12 }) 的省略写法 */
     if (vars === undefined && zhText && typeof zhText === 'object') { vars = zhText; zhText = undefined; }
     let s = I18N_DICT[key];
+    if ((typeof s !== 'string' || s === '') && LUNA_EN && LUNA_EN_EXTRA[key]) s = LUNA_EN_EXTRA[key];
     if (typeof s !== 'string' || s === '') s = zhText;
     if (s === undefined || s === null) s = key;
     if (vars && typeof s === 'string') {
@@ -66,6 +69,14 @@ function lunaSetLang(lang) {
             ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
             : ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
     }
+}
+/* 判断内核给过来的词条是不是英文包。
+   内核在「当前界面语言没有对应词条文件」时不会给空词条，而是回退到默认语言包 en.json，
+   于是 zh-CN 以外的中文界面（zh_CN / zh-TW / zh-HK …）都会拿到整份英文词条，界面整片变英文。
+   用中英文写法必然不同的探针键判断，命中就说明语言不匹配。 */
+function lunaDictIsEnglish() {
+    const probe = I18N_DICT['设置'] || I18N_DICT['view.settings'];
+    return typeof probe === 'string' && probe !== '' && !/[\u4e00-\u9fff]/.test(probe);
 }
 function lunaYm(y, m) { return LUNA_EN ? y + '-' + String(m).padStart(2, '0') : y + '年' + m + '月'; }
 function lunaYear(y) { return LUNA_EN ? String(y) : y + '年'; }
@@ -5680,15 +5691,17 @@ module.exports = class NorthLunaPlugin extends Plugin {
     onload() {
         const frontEnd = getFrontend();
         this.isMobile = frontEnd === "mobile" || frontEnd === "browser-mobile";
-        /* i18n：转存内核按当前界面语言选好的词条（缺失时为 {}，lunaT 会回退中文原文） */
+        /* i18n：转存内核按当前界面语言选好的词条 */
         setI18nDict(this.i18n);
-        /* 日期文案跟随思源界面语言（zh_CN / en_US） */
+        /* 日期文案跟随思源界面语言（zh-CN / en_US …） */
         const _lang = (window.siyuan && window.siyuan.config && window.siyuan.config.appearance && window.siyuan.config.appearance.lang) || '';
         lunaSetLang(_lang);
-        /* 非中文界面却没拿到词条：多半是当前思源版本按另一种文件名（en_US.json / zh_CN.json）找语言包，
-           给一条能直接照做的提示，避免出现「英文界面全中文」却查不出原因 */
-        if (!/^zh/i.test(String(_lang)) && !Object.keys(I18N_DICT).length) {
-            console.warn('[Lumina] 未加载到 i18n 语言包：把 i18n/en.json 复制为 i18n/en_US.json 后重启思源即可');
+        /* 中文界面却拿到英文词条：当前语言的词条文件没被内核命中（如 zh_CN / zh-TW / zh-HK），
+           内核回退到了默认语言包 en.json。此时必须丢掉英文词条，让 lunaT 回退中文原文，
+           否则整个界面会变成英文。 */
+        if (/^zh/i.test(String(_lang)) && lunaDictIsEnglish()) {
+            setI18nDict({});
+            console.warn('[Lumina] 界面语言为 ' + _lang + '，但内核回退到了 i18n/en.json，已忽略英文词条（界面保持中文）');
         }
 
         // 注意：此处仅设置内存中的占位默认值
