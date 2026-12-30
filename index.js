@@ -378,6 +378,137 @@ function breezeBindPreviewRemove(previewBar, onRemove) {
     });
 }
 
+/* ===== 清风编辑器：本地暂存资源（点发布时才上传思源） =====
+   选文件 / 粘贴 / 拖拽 / 选图阶段只创建浏览器本地 blob: 预览，不调用任何上传接口；
+   删除、取消、关闭弹层时直接 revoke 即可，不会在资源库里留下孤儿文件。
+   点发送 / 保存修改时才把 File 依次上传，拿到路径后再写入笔记数据。 */
+function breezePendingLocalItems(files, plugin) {
+    const list = Array.from(files || []).filter(Boolean);
+    const out = [];
+    if (!list.length) return out;
+    const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    list.forEach((original) => {
+        const rawName = String(original.name || '');
+        const mime = String(original.type || '').toLowerCase();
+        const kindHint = (plugin && typeof plugin._fileKindFromName === 'function')
+            ? plugin._fileKindFromName(rawName)
+            : '';
+        const isImg = mime.startsWith('image/') || kindHint === 'image';
+        const isVideo = mime.startsWith('video/') || kindHint === 'video';
+        let name = rawName;
+        if (isImg && (!name || name === 'image' || /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(name))) {
+            let sub = (mime.split('/')[1] || (name.split('.').pop() || '') || 'png').toLowerCase();
+            sub = sub === 'jpeg' ? 'jpg' : (sub.replace(/[^a-z0-9]/g, '') || 'png');
+            name = 'screenshot-' + ts + '-' + out.length + '.' + sub;
+        } else if (!name) {
+            name = (isVideo ? 'video-' : 'file-') + ts + '-' + out.length + (isImg ? '.png' : '');
+        }
+        let file = original;
+        if (name !== rawName) {
+            let type = mime;
+            if (!type && plugin && typeof plugin._mimeFromName === 'function') {
+                type = plugin._mimeFromName(name) || '';
+            }
+            try {
+                file = new File([original], name, {
+                    type: type,
+                    lastModified: original.lastModified || Date.now()
+                });
+            } catch (e) {
+                file = original;
+            }
+        }
+        let localUrl = '';
+        if (isImg || isVideo) {
+            try { localUrl = URL.createObjectURL(file); } catch (e) { localUrl = ''; }
+        }
+        out.push({
+            type: isImg ? '图片' : (isVideo ? '视频' : '文件'),
+            path: '',
+            raw: localUrl,
+            localUrl: localUrl,
+            name: name,
+            ext: (name.split('.').pop() || '').toLowerCase(),
+            file: file
+        });
+    });
+    return out;
+}
+
+function breezeRevokePendingLocalItems(items) {
+    if (!Array.isArray(items)) return;
+    items.forEach((item) => {
+        if (item && item.localUrl) {
+            try { URL.revokeObjectURL(item.localUrl); } catch (e) { /* noop */ }
+            item.localUrl = '';
+        }
+    });
+}
+
+/* 发布 / 保存修改时调用：已有路径的资源（编辑态原有附件、上次失败已传成功的项）直接跳过，
+   只上传仍为本地 File 的项；任一失败立即返回 false，调用方保留输入内容与附件，方便重试。 */
+async function breezeUploadPendingItems(items, plugin) {
+    const list = Array.isArray(items) ? items : [];
+    for (const item of list) {
+        if (!item) continue;
+        if (item.path) continue;
+        if (!item.file || !plugin || typeof plugin._uploadResource !== 'function') return false;
+        let path = null;
+        try {
+            path = await plugin._uploadResource(item.file, { assetsDirPath: 'assets/' });
+        } catch (e) {
+            path = null;
+        }
+        if (!path) return false;
+        item.path = path;
+    }
+    return true;
+}
+
+function breezeDragHasFiles(e) {
+    const dt = e && e.dataTransfer;
+    if (!dt) return false;
+    try {
+        const types = dt.types ? Array.from(dt.types) : [];
+        if (types.indexOf('Files') !== -1) return true;
+    } catch (err) { /* 某些内核访问 types 会抛错，退回 files 判断 */ }
+    return !!(dt.files && dt.files.length);
+}
+
+/* 把整个输入区域变成文件投放区：拖入图片/视频/普通文件即可进入预览栏；
+   内部预览项拖拽排序只带 text/plain、不带 Files，不会被这里误拦。 */
+function breezeBindEditorDrop(dropArea, box, onFiles, isBusy) {
+    if (!dropArea || !box || dropArea._breezeFileDropBound) return;
+    dropArea._breezeFileDropBound = true;
+    box.dataset.dropHint = lunaLang('松开即可添加文件', 'Drop to add files');
+    const highlight = () => box.classList.add('is-dragover');
+    const clearHighlight = () => box.classList.remove('is-dragover');
+    dropArea.addEventListener('dragenter', (e) => {
+        if (!breezeDragHasFiles(e)) return;
+        e.preventDefault();
+        highlight();
+    });
+    dropArea.addEventListener('dragover', (e) => {
+        if (!breezeDragHasFiles(e)) return;
+        e.preventDefault();
+        try { e.dataTransfer.dropEffect = 'copy'; } catch (err) { /* noop */ }
+        highlight();
+    });
+    dropArea.addEventListener('dragleave', (e) => {
+        const related = e.relatedTarget;
+        if (related && dropArea.contains(related)) return;
+        clearHighlight();
+    });
+    dropArea.addEventListener('drop', (e) => {
+        if (!breezeDragHasFiles(e)) return;
+        e.preventDefault();
+        clearHighlight();
+        if (typeof isBusy === 'function' && isBusy()) return;
+        const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length && typeof onFiles === 'function') onFiles(files);
+    });
+}
+
 /* 笔记卡片"更多"菜单：克隆轻语 showNoteMenu 结构，类名换成 north-breeze-*。
    对齐轻语：
    - position:fixed 挂在 document.body，z-index 99999
@@ -7154,10 +7285,35 @@ module.exports = class NorthLunaPlugin extends Plugin {
                         box.classList.toggle('focused', has || document.activeElement === input);
                         sendBtn.classList.toggle('active', has);
                     };
-                    const submit = () => {
-                        const text = input.value.trim();
-                        const title = titleInput ? titleInput.value.trim() : '';
+                    const setSubmitting = (on) => {
+                        submitting = !!on;
+                        box.classList.toggle('is-uploading', submitting);
+                        sendBtn.disabled = submitting;
+                        updateState();
+                    };
+                    const submit = async () => {
+                        if (submitting) return;
+                        let text = input.value.trim();
+                        let title = titleInput ? titleInput.value.trim() : '';
                         if (!text && pendingImages.length === 0 && !title) return;
+                        /* 发布这一刻才上传新添加的本地文件；失败则保留输入框与附件，方便重试 */
+                        const needUpload = pendingImages.some(img => img && !img.path);
+                        if (needUpload) {
+                            setSubmitting(true);
+                            showMessage(lunaT('上传资源中…'));
+                            const ok = await breezeUploadPendingItems(pendingImages, plugin);
+                            if (!ok) {
+                                setSubmitting(false);
+                                showMessage(lunaLang('上传失败，内容已保留，请重试', 'Upload failed. Your content is kept. Please retry.'));
+                                return;
+                            }
+                            text = input.value.trim();
+                            title = titleInput ? titleInput.value.trim() : '';
+                            if (!text && pendingImages.length === 0 && !title) {
+                                setSubmitting(false);
+                                return;
+                            }
+                        }
                         /* 资源与文字分离存储：图片与视频入 images（路径数组）、其它文件入 files（{name,path} 数组），
                            content 只保留纯文字（对齐轻语数据结构，便于后续处理与展示） */
                         const images = [];
@@ -7222,9 +7378,12 @@ module.exports = class NorthLunaPlugin extends Plugin {
                         plugin._breezeNotifyDockChanged && plugin._breezeNotifyDockChanged();
                         input.value = '';
                         if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+                        const oldPending = pendingImages;
                         pendingImages = [];
                         refreshPreviewBar();
+                        breezeRevokePendingLocalItems(oldPending);
                         updateState();
+                        if (needUpload) setSubmitting(false);
                         requestAnimationFrame(autoResizeInput);
                     };
 
@@ -7566,6 +7725,7 @@ module.exports = class NorthLunaPlugin extends Plugin {
 
                     /* ===== 图片/资源预览栏（对齐轻语：textarea 只存文字，图片走独立预览栏） ===== */
                     let pendingImages = []; // Array<{type:'图片'|'文件', path, raw, name, ext}>
+                    let submitting = false;
                     const previewBar = this.container.querySelector('#breeze-image-preview-bar');
 
                     /* 重排待发送资源（拖拽用） */
@@ -7619,7 +7779,8 @@ module.exports = class NorthLunaPlugin extends Plugin {
 
                             item.querySelector('.breeze-preview-delete-btn').addEventListener('click', (e) => {
                                 e.stopPropagation();
-                                pendingImages.splice(idx, 1);
+                                const removed = pendingImages.splice(idx, 1);
+                                breezeRevokePendingLocalItems(removed);
                                 refreshPreviewBar();
                                 updateState();
                             });
@@ -7666,7 +7827,16 @@ module.exports = class NorthLunaPlugin extends Plugin {
                         breezePrimePreviewMedia(previewBar);
                     };
 
-                    /* 文件选择 & 上传 */
+                    /* 把本地文件加入待发布列表：只生成浏览器内 blob: 预览，不上传思源 */
+                    const addLocalFiles = (files) => {
+                        const added = breezePendingLocalItems(files, plugin);
+                        if (!added.length) return;
+                        pendingImages.push(...added);
+                        refreshPreviewBar();
+                        updateState();
+                    };
+
+                    /* 文件选择（只暂存在浏览器，点发送 / 保存修改时才上传） */
                     const fileInput = document.createElement('input');
                     fileInput.type = 'file';
                     fileInput.multiple = true; // 支持一次选择多个（对齐轻语）
@@ -7674,31 +7844,27 @@ module.exports = class NorthLunaPlugin extends Plugin {
                     fileInput.style.display = 'none';
                     this.container.appendChild(fileInput);
 
-                    // 文件选择 → 上传到思源 assets 目录 → 进入 pendingImages（图片/视频/文件分离，与提交结构一致）
-                    fileInput.onchange = async () => {
+                    fileInput.onchange = () => {
                         const files = Array.from(fileInput.files || []);
-                        if (!files.length) return;
-                        showMessage(lunaT('上传资源中…'));
-                        for (const f of files) {
-                            const path = await plugin._uploadResource(f, { assetsDirPath: 'assets/' });
-                            if (!path) continue;
-                            const ext = (f.name.split('.').pop() || '').toLowerCase();
-                            const kind = plugin._fileKindFromName(f.name);
-                            const isImg = kind === 'image';
-                            const isVideo = kind === 'video';
-                            pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path: path, raw: path, name: f.name, ext: ext });
-                        }
                         fileInput.value = '';
-                        refreshPreviewBar();
-                        updateState();
+                        if (!files.length) return;
+                        addLocalFiles(files);
                     };
 
                     const imgBtn = this.container.querySelector('#breeze-toolbar-image');
                     if (imgBtn) { imgBtn.addEventListener('click', () => fileInput.click()); }
 
-                    /* 粘贴图片：从外部复制的图片直接进入待发送资源（复用上传流程，与文件选择同路径）
+                    /* 拖拽文件到输入框：与文件选择、粘贴共用本地暂存逻辑（发布时才上传） */
+                    breezeBindEditorDrop(
+                        box.closest('.north-breeze-input-area') || box,
+                        box,
+                        addLocalFiles,
+                        () => submitting
+                    );
+
+                    /* 粘贴图片：从外部复制的图片直接进入待发送资源（先本地预览，发布时才上传）
                        纯文字粘贴不拦截，交给浏览器默认处理；仅当剪贴板含文件（图片/截图）时才拦截 */
-                    input.addEventListener('paste', async (ev) => {
+                    input.addEventListener('paste', (ev) => {
                         const items = ev.clipboardData && ev.clipboardData.items;
                         if (!items) return;
                         const files = [];
@@ -7710,24 +7876,7 @@ module.exports = class NorthLunaPlugin extends Plugin {
                         }
                         if (!files.length) return; // 纯文字粘贴：交给浏览器默认处理，不拦截
                         ev.preventDefault();
-                        showMessage(lunaT('上传资源中…'));
-                        const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
-                        for (const f of files) {
-                            const isImg = (f.type && f.type.startsWith('image/')) || plugin._fileKindFromName(f.name) === 'image';
-                            const isVideo = (f.type && f.type.startsWith('video/')) || plugin._fileKindFromName(f.name) === 'video';
-                            let name = f.name;
-                            if (isImg && (!name || name === 'image' || /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(name))) {
-                                const ext = (f.type && f.type.split('/')[1]) ? f.type.split('/')[1].replace('jpeg', 'jpg') : 'png';
-                                name = 'screenshot-' + ts + '.' + ext;
-                            }
-                            const file = (name && name !== f.name) ? new File([f], name, { type: f.type || plugin._mimeFromName(name) || 'image/png' }) : f;
-                            const path = await plugin._uploadResource(file, { assetsDirPath: 'assets/' });
-                            if (!path) continue;
-                            const ext = (name.split('.').pop() || '').toLowerCase();
-                            pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path: path, raw: path, name: name, ext: ext });
-                        }
-                        refreshPreviewBar();
-                        updateState();
+                        addLocalFiles(files);
                     });
 
                     /* 笔记内图片：点击查看（与朋友圈共用 _handleMediaClick → showMomentsMediaPreview） */
@@ -7756,6 +7905,7 @@ module.exports = class NorthLunaPlugin extends Plugin {
                             }
                         }
                         /* 加载已有资源到预览栏 */
+                        breezeRevokePendingLocalItems(pendingImages);
                         pendingImages = [];
                         (note.images || []).forEach(img => {
                             const name = String(img).split('/').pop();
@@ -7805,6 +7955,7 @@ module.exports = class NorthLunaPlugin extends Plugin {
                         this._editingNoteId = null;
                         input.value = '';
                         if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+                        breezeRevokePendingLocalItems(pendingImages);
                         pendingImages = [];
                         refreshPreviewBar();
                         box.classList.remove('editing');
@@ -8361,6 +8512,13 @@ module.exports = class NorthLunaPlugin extends Plugin {
                             return;
                         }
                         plugin._detachBookKeyHandlers();
+                        /* 退出书册时把宿主还原成初始状态：_renderBookView 会给它加
+                           .north-luna-book-body / .is-book-embedded（display:block）并写入内联
+                           flex:1，仅靠 hidden 属性会被后面的书册样式覆盖，空宿主继续参与
+                           flex 分高，切回「全部笔记」后列表被挤成半屏。 */
+                        bookHost.classList.remove('north-luna-book-body', 'is-book-embedded', 'is-book-detail-mode');
+                        bookHost.removeAttribute('style');
+                        bookHost.hidden = true;
                         bookHost.innerHTML = '';
                     }
                     let notes = plugin.data[RECORDS_STORAGE].breezeNotes || [];
@@ -18646,10 +18804,17 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
 
         /* 待发送资源（对标 PC pendingImages） */
         let pendingImages = [];
+        let submitting = false;
         const updateState = () => {
             const has = input.value.trim().length > 0 || pendingImages.length > 0;
             box.classList.toggle('focused', has || document.activeElement === input);
             sendBtn.classList.toggle('active', has);
+        };
+        const setSubmitting = (on) => {
+            submitting = !!on;
+            box.classList.toggle('is-uploading', submitting);
+            sendBtn.disabled = submitting;
+            updateState();
         };
         const autoResizeInput = () => {
             /* 编辑态全屏模式：textarea 高度由 flex 布局接管（撑满 wrapper），
@@ -18703,7 +18868,8 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             /* 删除按钮 */
             breezeBindPreviewRemove(previewBar, (idx) => {
                 if (idx < 0 || idx >= pendingImages.length) return;
-                pendingImages.splice(idx, 1);
+                const removed = pendingImages.splice(idx, 1);
+                breezeRevokePendingLocalItems(removed);
                 refreshPreviewBar();
                 updateState();
             });
@@ -18712,7 +18878,12 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
 
         /* 外部可调用的 setter：加载已有资源到预览栏（编辑模式使用） */
         inputArea._pendingImagesSetter = (imgs) => {
-            pendingImages = imgs;
+            const next = Array.isArray(imgs) ? imgs : [];
+            if (Array.isArray(pendingImages)) {
+                const dropped = pendingImages.filter(old => old && old.localUrl && next.indexOf(old) === -1);
+                breezeRevokePendingLocalItems(dropped);
+            }
+            pendingImages = next;
             refreshPreviewBar();
         };
 
@@ -18725,6 +18896,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             plugin._mobileEditingNoteData = null;
             input.value = '';
             if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+            breezeRevokePendingLocalItems(pendingImages);
             pendingImages = [];
             refreshPreviewBar();
             box.classList.remove('editing');
@@ -18741,10 +18913,29 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
         };
 
         /* 发送 */
-        const submit = () => {
-            const text = input.value.trim();
-            const title = titleInput ? titleInput.value.trim() : '';
+        const submit = async () => {
+            if (submitting) return;
+            let text = input.value.trim();
+            let title = titleInput ? titleInput.value.trim() : '';
             if (!text && pendingImages.length === 0 && !title) return;
+            /* 发布这一刻才上传本地暂存文件；上传失败保留内容与附件，可直接重试 */
+            const needUpload = pendingImages.some(img => img && !img.path);
+            if (needUpload) {
+                setSubmitting(true);
+                showMessage(lunaT('上传资源中…'));
+                const ok = await breezeUploadPendingItems(pendingImages, plugin);
+                if (!ok) {
+                    setSubmitting(false);
+                    showMessage(lunaLang('上传失败，内容已保留，请重试', 'Upload failed. Your content is kept. Please retry.'));
+                    return;
+                }
+                text = input.value.trim();
+                title = titleInput ? titleInput.value.trim() : '';
+                if (!text && pendingImages.length === 0 && !title) {
+                    setSubmitting(false);
+                    return;
+                }
+            }
             const images = [];
             const files = [];
             pendingImages.forEach((img) => {
@@ -18772,8 +18963,10 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 /* 清空输入区（编辑完成后退出编辑态） */
                 input.value = '';
                 if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+                const oldPendingEdit = pendingImages;
                 pendingImages = [];
                 refreshPreviewBar();
+                breezeRevokePendingLocalItems(oldPendingEdit);
                 box.classList.remove('editing');
                 sendBtn.title = '发送';
                 const cancelEl = inputArea.querySelector('.north-breeze-cancel-btn');
@@ -18784,6 +18977,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 const topbarS = inputArea.querySelector('#breeze-edit-topbar');
                 if (topbarS) topbarS.style.display = 'none';
                 updateState();
+                if (needUpload) setSubmitting(false);
                 requestAnimationFrame(autoResizeInput);
                 return;
             }
@@ -18826,9 +19020,12 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             /* 清空输入区 */
             input.value = '';
             if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+            const oldPendingNew = pendingImages;
             pendingImages = [];
             refreshPreviewBar();
+            breezeRevokePendingLocalItems(oldPendingNew);
             updateState();
+            if (needUpload) setSubmitting(false);
             requestAnimationFrame(autoResizeInput);
         };
 
@@ -18913,7 +19110,16 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             }
         });
 
-        /* 图片/资源上传 */
+        /* 本地暂存资源：选定 / 粘贴 / 拖入时只生成浏览器内 blob: 预览，点发布时才上传 */
+        const addLocalFiles = (files) => {
+            const added = breezePendingLocalItems(files, plugin);
+            if (!added.length) return;
+            pendingImages.push(...added);
+            refreshPreviewBar();
+            updateState();
+        };
+
+        /* 图片/资源选择（本地暂存，发布时上传） */
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
         fileInput.multiple = true;
@@ -18923,21 +19129,11 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
            移动端系统文件选择器弹出/关闭时可能触发 inputArea 上的 click 事件，
            导致遮罩点击处理器误关闭弹层。 */
         document.body.appendChild(fileInput);
-        fileInput.onchange = async () => {
+        fileInput.onchange = () => {
             const files = Array.from(fileInput.files || []);
-            if (!files.length) return;
-            showMessage(lunaT('上传资源中…'));
-            for (const f of files) {
-                const path = await plugin._uploadResource(f, { assetsDirPath: 'assets/' });
-                if (!path) continue;
-                const kind = plugin._fileKindFromName(f.name);
-                const isImg = kind === 'image';
-                const isVideo = kind === 'video';
-                pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path: path, raw: path, name: f.name, ext: (f.name.split('.').pop() || '').toLowerCase() });
-            }
             fileInput.value = '';
-            refreshPreviewBar();
-            updateState();
+            if (!files.length) return;
+            addLocalFiles(files);
             /* 选完资源后恢复键盘锁定并拉回键盘（Flomo 风格持续输入） */
             inputArea._suppressKbRefocus = false;
             if (plugin._mobileEditingNoteId) {
@@ -18961,8 +19157,11 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             }, 1200);
         });
 
+        /* 拖拽图片 / 视频 / 文件进输入区域：与选择文件共用本地暂存逻辑 */
+        breezeBindEditorDrop(inputArea, box, addLocalFiles, () => submitting);
+
         /* 粘贴图片 */
-        input.addEventListener('paste', async (ev) => {
+        input.addEventListener('paste', (ev) => {
             const items = ev.clipboardData && ev.clipboardData.items;
             if (!items) return;
             const files = [];
@@ -18974,18 +19173,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             }
             if (!files.length) return;
             ev.preventDefault();
-            showMessage(lunaT('上传资源中…'));
-            const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
-            for (const f of files) {
-                const path = await plugin._uploadResource(f, { assetsDirPath: 'assets/' });
-                if (!path) continue;
-                const kind = plugin._fileKindFromName(f.name);
-                const isImg = kind === 'image';
-                const isVideo = kind === 'video';
-                pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path: path, raw: path, name: f.name, ext: (f.name.split('.').pop() || '').toLowerCase() });
-            }
-            refreshPreviewBar();
-            updateState();
+            addLocalFiles(files);
         });
 
         /* 工具栏按钮 */
@@ -19193,7 +19381,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
         const title = String((titleInput && titleInput.value) || '');
         let resPaths = '';
         if (typeof inputArea._pendingImagesGetter === 'function') {
-            resPaths = (inputArea._pendingImagesGetter() || []).map((p) => (p && p.path) || '').join('\n');
+            resPaths = (inputArea._pendingImagesGetter() || []).map((p) => (p && (p.path || p.localUrl || p.name)) || '').join('\n');
         } else {
             const previewBar = inputArea.querySelector('#breeze-image-preview-bar')
                 || inputArea.querySelector('#north-breeze-dock-preview-bar');
@@ -23658,6 +23846,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
         this._applyBreezeDockToolbarVisibility();
 
         let pendingImages = []; // { type:'图片'|'文件', path, raw, name, ext }
+        let submitting = false;
         let editingNoteId = null; // 正在编辑的笔记 id（null 表示新建模式）
         let cancelBtn = null;     // Dock 编辑态取消按钮
         const getNotes = () => {
@@ -23669,6 +23858,12 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             const has = input.value.trim().length > 0 || pendingImages.length > 0;
             box.classList.toggle('focused', has || document.activeElement === input);
             sendBtn.classList.toggle('active', has);
+        };
+        const setSubmitting = (on) => {
+            submitting = !!on;
+            box.classList.toggle('is-uploading', submitting);
+            sendBtn.disabled = submitting;
+            updateState();
         };
         const refreshPreviewBar = () => {
             if (!previewBar) return;
@@ -23707,7 +23902,8 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
                     const idx = parseInt(btn.dataset.del, 10);
-                    pendingImages.splice(idx, 1);
+                    const removed = pendingImages.splice(idx, 1);
+                    breezeRevokePendingLocalItems(removed);
                     refreshPreviewBar();
                     updateState();
                 });
@@ -23715,14 +23911,41 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             const addBtn = previewBar.querySelector('.north-breeze-preview-add');
             if (addBtn) addBtn.addEventListener('click', () => fileInput.click());
         };
+        /* 本地暂存资源：选定 / 粘贴 / 拖入时只生成浏览器内 blob: 预览，点发布时才上传 */
+        const addLocalFiles = (files) => {
+            const added = breezePendingLocalItems(files, plugin);
+            if (!added.length) return;
+            pendingImages.push(...added);
+            refreshPreviewBar();
+            updateState();
+        };
         const autoResize = () => {
             input.style.height = 'auto';
             input.style.height = Math.max(60, input.scrollHeight) + 'px';
         };
-        const submit = () => {
-            const text = input.value.trim();
-            const title = titleInput ? titleInput.value.trim() : '';
+        const submit = async () => {
+            if (submitting) return;
+            let text = input.value.trim();
+            let title = titleInput ? titleInput.value.trim() : '';
             if (!text && pendingImages.length === 0 && !title) return;
+            /* 发布这一刻才上传本地暂存文件；上传失败保留内容与附件，可直接重试 */
+            const needUpload = pendingImages.some(img => img && !img.path);
+            if (needUpload) {
+                setSubmitting(true);
+                showMessage(lunaT('上传资源中…'));
+                const ok = await breezeUploadPendingItems(pendingImages, plugin);
+                if (!ok) {
+                    setSubmitting(false);
+                    showMessage(lunaLang('上传失败，内容已保留，请重试', 'Upload failed. Your content is kept. Please retry.'));
+                    return;
+                }
+                text = input.value.trim();
+                title = titleInput ? titleInput.value.trim() : '';
+                if (!text && pendingImages.length === 0 && !title) {
+                    setSubmitting(false);
+                    return;
+                }
+            }
             const images = [];
             const files = [];
             pendingImages.forEach(img => {
@@ -23800,9 +24023,12 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             }
             input.value = '';
             if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+            const oldPending = pendingImages;
             pendingImages = [];
             refreshPreviewBar();
+            breezeRevokePendingLocalItems(oldPending);
             updateState();
+            if (needUpload) setSubmitting(false);
             requestAnimationFrame(autoResize);
         };
 
@@ -23811,6 +24037,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             editingNoteId = null;
             input.value = '';
             if (titleInput) { titleInput.value = ''; titleInput.style.display = 'none'; if (titleBtn) titleBtn.classList.remove('active'); }
+            breezeRevokePendingLocalItems(pendingImages);
             pendingImages = [];
             refreshPreviewBar();
             box.classList.remove('editing');
@@ -23835,6 +24062,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
                 }
             }
             /* 加载已有资源到预览栏 */
+            breezeRevokePendingLocalItems(pendingImages);
             pendingImages = [];
             (note.images || []).forEach(img => {
                 const name = String(img).split('/').pop();
@@ -24063,35 +24291,32 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             });
         }
 
-        // 文件上传
+        // 文件选择（只暂存在浏览器，点发布 / 保存修改时才上传）
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
         fileInput.multiple = true;
         fileInput.accept = 'image/*,.heic,.heif,video/*,application/*,.pdf,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
         fileInput.style.display = 'none';
         root.appendChild(fileInput);
-        fileInput.onchange = async () => {
+        fileInput.onchange = () => {
             const files = Array.from(fileInput.files || []);
-            if (!files.length) return;
-            showMessage(lunaT('上传资源中…'));
-            for (const f of files) {
-                const path = await plugin._uploadResource(f, { assetsDirPath: 'assets/' });
-                if (!path) continue;
-                const ext = (f.name.split('.').pop() || '').toLowerCase();
-                const kind = plugin._fileKindFromName(f.name);
-                const isImg = kind === 'image';
-                const isVideo = kind === 'video';
-                pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path, raw: path, name: f.name, ext });
-            }
             fileInput.value = '';
-            refreshPreviewBar();
-            updateState();
+            if (!files.length) return;
+            addLocalFiles(files);
         };
         const imgBtn = root.querySelector('#north-breeze-dock-toolbar-image');
         if (imgBtn) imgBtn.addEventListener('click', () => fileInput.click());
 
+        /* 拖拽图片 / 视频 / 文件进侧边栏输入框 */
+        breezeBindEditorDrop(
+            box.closest('.north-breeze-input-area') || box,
+            box,
+            addLocalFiles,
+            () => submitting
+        );
+
         // 粘贴图片
-        input.addEventListener('paste', async (ev) => {
+        input.addEventListener('paste', (ev) => {
             const items = ev.clipboardData && ev.clipboardData.items;
             if (!items) return;
             const files = [];
@@ -24103,24 +24328,7 @@ bridgeInvoke(CH_NOTES, { limit: 80 }).then(notes => {
             }
             if (!files.length) return;
             ev.preventDefault();
-            showMessage(lunaT('上传资源中…'));
-            const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
-            for (const f of files) {
-                const isImg = (f.type && f.type.startsWith('image/')) || plugin._fileKindFromName(f.name) === 'image';
-                const isVideo = (f.type && f.type.startsWith('video/')) || plugin._fileKindFromName(f.name) === 'video';
-                let name = f.name;
-                if (isImg && (!name || name === 'image' || /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(name))) {
-                    const ext = (f.type && f.type.split('/')[1]) ? f.type.split('/')[1].replace('jpeg', 'jpg') : 'png';
-                    name = 'screenshot-' + ts + '.' + ext;
-                }
-                const file = (name && name !== f.name) ? new File([f], name, { type: f.type || plugin._mimeFromName(name) || 'image/png' }) : f;
-                const path = await plugin._uploadResource(file, { assetsDirPath: 'assets/' });
-                if (!path) continue;
-                const ext = (name.split('.').pop() || '').toLowerCase();
-                pendingImages.push({ type: isImg ? '图片' : (isVideo ? '视频' : '文件'), path, raw: path, name, ext });
-            }
-            refreshPreviewBar();
-            updateState();
+            addLocalFiles(files);
         });
 
         // 列表交互：长笔记展开 + 菜单

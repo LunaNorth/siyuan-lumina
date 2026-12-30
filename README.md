@@ -73,6 +73,11 @@ Full guide (client setup, reading, writing, troubleshooting): **[docs/mcp.md](ht
 
 ## Changelog
 
+### v2.6.3
+- **Fix** — Switching back from Time Book to All Notes left the list half-height with blank space below.
+- **Improved** — Images and files in the Breeze editor are now uploaded only on send/save; add or remove them freely before posting.
+- **New** — Drag images, videos or files straight into the Breeze editor.
+
 ### v2.6.2
 - **Fix** — Some Chinese UI locales (Traditional Chinese, legacy `zh_CN`) turned English after updating.
 - **Fix** — Book settings showed a Chinese label in the English UI.

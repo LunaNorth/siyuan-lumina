@@ -8799,7 +8799,12 @@
     scrollbar-width: none;
 }
 .north-breeze-book-host::-webkit-scrollbar { width: 0; height: 0; display: none; }
-.north-breeze-book-host[hidden] { display: none; }
+/* 书册视图会给宿主加上 display:block 的类并写入内联 flex:1，
+   退出后只靠普通 [hidden] 会被后置样式覆盖，空宿主继续参与 flex 分高导致列表只显示半屏 */
+.north-breeze-book-host[hidden],
+.north-luna-book-body[hidden] {
+    display: none !important;
+}
 
 /* 滚动阻尼容器：用 CSS transition 替代 JS 动画，更省资源 */
 .north-breeze-scroll-box {
@@ -10122,6 +10127,7 @@
     flex-shrink: 0;
 }
 .north-breeze-input-box {
+    position: relative;
     background-color: var(--b3-theme-background);
     border: 1px solid color-mix(in srgb, var(--b3-border-color) 90%, transparent);
     border-radius: 12px;
@@ -10343,6 +10349,43 @@
 /* 编辑模式：输入框容器边框变色提示 */
 .north-breeze-input-box.editing {
     border-color: var(--b3-theme-primary);
+}
+
+/* 拖拽文件进入输入框：虚线高亮 + 半透明提示层（松手即加入本地待发布列表） */
+.north-breeze-input-box.is-dragover {
+    border-style: dashed;
+    border-color: var(--b3-theme-primary);
+    background-color: color-mix(in srgb, var(--b3-theme-primary) 6%, var(--b3-theme-background));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--b3-theme-primary) 18%, transparent);
+}
+.north-breeze-input-box.is-dragover::after {
+    content: attr(data-drop-hint);
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--b3-theme-background) 82%, transparent);
+    color: var(--b3-theme-primary);
+    font-size: 13px;
+    font-weight: 600;
+    pointer-events: none;
+}
+/* 发布时上传中：锁定附件增删，避免上传过程中列表被改动 */
+.north-breeze-input-box.is-uploading .north-breeze-image-preview-bar {
+    opacity: 0.6;
+    pointer-events: none;
+}
+.north-breeze-input-box.is-uploading .north-breeze-toolbar-icon,
+.north-breeze-input-box.is-uploading .north-breeze-cancel-btn {
+    pointer-events: none;
+    opacity: 0.5;
+}
+.north-breeze-send-btn:disabled {
+    cursor: progress;
+    opacity: 0.7;
 }
 
 /* 编辑模式下的取消按钮 */
